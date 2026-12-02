@@ -15,9 +15,6 @@
 </div>
 
 ---
-
-## Bman Downloader (Xbox 360 / OG Xbox)
-
 ### Windows Installation
 1. Head to the [**Releases**](https://github.com/BmanGames024/bman-downloader/releases/latest) page.
 2. Download the latest `BmanDownloader.exe`.
