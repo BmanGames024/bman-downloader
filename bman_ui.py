@@ -24,7 +24,7 @@ from bman_core import (
     ACCENT_PRESETS, APP_VERSION, APP_WINDOW, ARCHIVE_S3_KEYS_URL, ArchiveError,
     COLLECTION_EXPORT_EXT, COMMUNITY_CACHE_TTL_SECONDS, CommunityEntry, DEFAULT_ACCENT,
     DEFAULT_FTP_PARALLEL, DEFAULT_FTP_PORT, DEFAULT_FTP_TIMEOUT, DEFAULT_HDD_PARALLEL,
-    DOWNLOAD_DIR, clean_incomplete_downloads,
+    DOWNLOAD_DIR, clean_incomplete_downloads, display_name,
     DELETE_AFTER_UPLOAD_KEY, delete_after_upload_enabled, delete_local_copies,
     DOWNLOAD_SETTINGS, DownloadSetting, Downloader, EXTRACT_DIR, FATX_IMPORT_ERROR,
     FTP_STATE, Files, FtpConfig, GameCollection, HDD_COMMON_PATHS, HDD_COMMON_PATHS_NORMAL,
@@ -3534,7 +3534,7 @@ class ArchiveGUI(ctk.CTk):
             notes = []
 
         labels = [
-            f"[{entry.archive_identifier}] {entry.name}  "
+            f"[{entry.archive_identifier}] {display_name(entry.name)}  "
             f"({format_size(entry.size)}, {entry.date or 'unknown date'})"
             for entry in self.current_results
         ]
@@ -3936,7 +3936,7 @@ class ArchiveGUI(ctk.CTk):
             self.add_collection_btn.configure(text="+ Add to Collection")
         except Exception:
             pass
-        self.game_title_lbl.configure(text=entry.name)
+        self.game_title_lbl.configure(text=display_name(entry.name))
         self.game_meta_lbl.configure(
             text=f"Source: {entry.archive_identifier} | Size: {format_size(entry.size)} | Date: {entry.date or 'N/A'}")
         if is_og_xbox_entry(entry) and not is_dlc_entry(entry):
@@ -7798,12 +7798,12 @@ class DownloadItemFrame(ctk.CTkFrame):
         self.cancel_event = cancel_callback
         self.is_active = cancel_callback is not None
 
-        display_name = filename
+        shown_name = display_name(filename)
         self.raw_filename = filename
         if filename.endswith(" (Extracted Only)"):
             self.raw_filename = filename.replace(" (Extracted Only)", "")
 
-        self.name_lbl = ctk.CTkLabel(self, text=display_name, font=ctk.CTkFont(weight="bold"))
+        self.name_lbl = ctk.CTkLabel(self, text=shown_name, font=ctk.CTkFont(weight="bold"))
         self.name_lbl.grid(row=0, column=0, sticky="w", padx=10, pady=(5, 0))
 
         self.status_lbl = ctk.CTkLabel(self, text="In Queue...")
@@ -7922,7 +7922,7 @@ class DownloadItemFrame(ctk.CTkFrame):
             if possible_archives:
                 archive_path = possible_archives[0]
                 self.raw_filename = archive_path.name
-                self.name_lbl.configure(text=self.raw_filename)
+                self.name_lbl.configure(text=display_name(self.raw_filename))
 
         iso_found = False
         god_found = False

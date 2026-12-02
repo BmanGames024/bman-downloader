@@ -16,7 +16,7 @@ The Retro Downloader has its own settings in retro\\bman_core.py.
 # ============================================================================
 # Raise APP_VERSION for every release and set the same number in version.json on GitHub.
 
-APP_VERSION = "1.84"
+APP_VERSION = "1.85"
 
 # version.json the app checks for updates (version, url, sha256, notes)
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/BmanGames024/bman-downloader/refs/heads/main/version.json"
@@ -57,7 +57,7 @@ ARCHIVE_SOURCES = {
     "total-miner-forge-v-2.5": False,
     "castle-miner-z_202605": False,
     "call-of-duty-black-ops-2-dlc-5": False,
-    "grand-theft-auto-v-god-format-with-dlc": False,
+    "gta-v-online-dlc": False,
     "Bman-Downloader-Extras": False,
 }
 
@@ -103,6 +103,67 @@ WALLPAPER_SOURCE = "xbox360-theme-wallpapers-zip"
 
 # files in a source with these endings are never listed as games
 EXCLUDED_EXTENSIONS = (".xml", ".sqlite", ".torrent")
+
+# Misspelt names in the archive.org files. Only what the app SHOWS is fixed (game
+# list, search, details, downloads, collections, cover matching) - downloads still
+# use the real file name, so nothing breaks. Left = the wrong spelling as it is in
+# the file name, right = what to show instead. Matched as whole words, any case;
+# longer entries win over shorter ones, so a phrase can fix a word in context.
+NAME_FIXES = {
+    # phrases (only fixed where the words appear together)
+    "Monster vs Allien": "Monsters vs Aliens",
+    "Saint Row": "Saints Row",
+    "Skylander Giants": "Skylanders Giants",
+    "Biggest Looser": "Biggest Loser",
+    "Transformer the Game": "Transformers The Game",
+    "Science of Evi": "Science of Evil",
+    "Hot Imports Nights": "Hot Import Nights",
+    "Master Historic": "Masters Historic",
+    "Especial Edition": "Special Edition",
+    "Ninja Strom": "Ninja Storm",
+    "Roque Warrior": "Rogue Warrior",
+    "Ghost Recond": "Ghost Recon",
+    # Xbox 360 games
+    "Arkam": "Arkham",
+    "Galatic": "Galactic",
+    "Comando": "Commando",
+    "Colletion": "Collection",
+    "Erisen": "Arisen",
+    "Figth": "Fight",
+    "Fantay": "Fantasy",
+    "Oddisey": "Odyssey",
+    "Kingom": "Kingdom",
+    "Airbone": "Airborne",
+    "Undecover": "Undercover",
+    "Ninga": "Ninja",
+    "Samuai": "Samurai",
+    "Redemtion": "Redemption",
+    "Gerrilla": "Guerrilla",
+    "Rubgy": "Rugby",
+    "Thrid": "Third",
+    "Darknees": "Darkness",
+    "Aniversary": "Anniversary",
+    "Whell": "Wheel",
+    # Xbox Live Arcade
+    "Kingdomm": "Kingdom",
+    "Alteread": "Altered",
+    "Arcarde": "Arcade",
+    "Castelvania": "Castlevania",
+    # DLC
+    "Continum": "Continuum",
+    "Revivied": "Revived",
+    "rosterr": "roster",
+    "Mushihimesame": "Mushihimesama",
+    "Onechambara": "Onechanbara",
+    "Conteplation": "Contemplation",
+    "Oeyster": "Öyster",
+    "Ferarri": "Ferrari",
+    "Instinc": "Instinct",
+    # single items (Bman-Downloader-Extras, CastleMiner Z)
+    "warefare": "warfare",
+    "Architech": "Architect",
+    "lastest": "latest",
+}
 
 
 # ============================================================================

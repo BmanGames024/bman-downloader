@@ -78,7 +78,7 @@ from bman_settings import (  # noqa: F401  - settings for the coder, see bman_se
     GAMERPICS_IMAGE_CACHE_MAX, WALLPAPER_TTL_SECONDS, WALLPAPER_THUMB_SIZE,
     WALLPAPER_THUMB_DISK_MAX, WALLPAPER_THUMB_MEMORY_MAX, DEFAULT_ACCENT, ACCENT_PRESETS,
     LOG_FILES_TO_KEEP, UI_PUMP_MS, UI_PUMP_BUDGET, UI_PENDING_CAP, THEME_SOURCE,
-    GAMERPIC_SOURCE, DOWNLOAD_SETTING_RANGES,
+    GAMERPIC_SOURCE, DOWNLOAD_SETTING_RANGES, NAME_FIXES,
 )
 
 IS_NUITKA = "__compiled__" in globals()
@@ -224,6 +224,23 @@ _prepare_core_dir()
 
 def is_excluded_file(name: str) -> bool:
     return name.lower().endswith(EXCLUDED_EXTENSIONS)
+
+
+# NAME_FIXES (bman_settings.py) as one regex: whole words only, any case, longest first.
+_NAME_FIX_LOOKUP = {k.lower(): v for k, v in NAME_FIXES.items()}
+_NAME_FIX_RE = re.compile(
+    r"(?<![A-Za-z0-9])(" + "|".join(re.escape(k) for k in sorted(NAME_FIXES, key=len, reverse=True))
+    + r")(?![A-Za-z0-9])", re.IGNORECASE) if NAME_FIXES else None
+
+
+@functools.lru_cache(maxsize=65536)
+def display_name(name: str) -> str:
+    """A file name with known misspellings fixed, for showing and matching only.
+    "Red Dead Redemtion GOTY [RF].zip" -> "Red Dead Redemption GOTY [RF].zip".
+    Never use this to download, extract or find a file - those need the real name."""
+    if not name or _NAME_FIX_RE is None:
+        return name or ""
+    return _NAME_FIX_RE.sub(lambda m: _NAME_FIX_LOOKUP[m.group(0).lower()], name)
 
 def is_dlc_entry(entry) -> bool:
     identifier = (getattr(entry, "archive_identifier", None) or "").lower()
@@ -1153,6 +1170,7 @@ def _cover_queries(name: str, dlc: bool) -> list[str]:
 def cover_match(name: str, og: bool, dlc: bool = False) -> tuple[str | None, str, float]:
     """(repo path or None, how it was found, score 0..1) for a file name.
     "how" is "title ID", "MobCat <XMID>" (both score 1) or "name match"."""
+    name = display_name(name)                       # "Final Fantay 13" -> "Final Fantasy 13"
     index = _cover_index()
     if index is None:
         return None, "no cover list", 0.0
@@ -1679,7 +1697,7 @@ def item_label(item) -> str:
         title_id = catalog_title_id(name)          # tells same-named packs apart
         return f"{catalog_display_name(name)}{f'  [{title_id}]' if title_id else ''}  ({size})"
     source = getattr(item, "archive_identifier", None)
-    return f"{f'[{source}] ' if source else ''}{name}  ({size})"
+    return f"{f'[{source}] ' if source else ''}{display_name(name)}  ({size})"
 
 
 @dataclass
@@ -6358,7 +6376,8 @@ class Index:
         return [
             entry for entry in self.entries
             if not is_excluded_file(entry.name)
-            and search_text_matches(tokens, entry.name)
+            and (search_text_matches(tokens, entry.name)
+                 or search_text_matches(tokens, display_name(entry.name)))
         ]
         
 
