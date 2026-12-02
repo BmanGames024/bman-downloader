@@ -16,7 +16,7 @@ The Retro Downloader has its own settings in retro\\bman_core.py.
 # ============================================================================
 # Raise APP_VERSION for every release and set the same number in version.json on GitHub.
 
-APP_VERSION = "1.85"
+APP_VERSION = "1.86"
 
 # version.json the app checks for updates (version, url, sha256, notes)
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/BmanGames024/bman-downloader/refs/heads/main/version.json"
@@ -73,7 +73,7 @@ CONTENT_SOURCES = frozenset({
     "XBOX_360_DLC_5",
     "XBOX_360_DLC_6",
     "castle-miner-z_202605",
-    "grand-theft-auto-v-god-format-with-dlc",
+    "gta-v-online-dlc",
     "total-miner-forge-v-2.5",
 })
 
