@@ -2802,9 +2802,14 @@ def ftp_test_connection(cfg: FtpConfig) -> tuple[bool, str]:
 _UNIX_LIST_RE = re.compile(
     r"^(?P<perm>[dl\-][rwxsStTl\-]{9})\S*\s+.*?\s"
     r"(?:[A-Za-z]{3}\s+\d{1,2}\s+(?:\d{1,2}:\d{2}|\d{4})"
-    r"|\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?)"
+    # ISO-style dates. Xbox 360 dashboards (Aurora, FSD, minftpd) glue the time on
+    # with a dash and send only 7 columns: "dr--r--r-- 1 root root 0 2009-01-01-10:10 Hdd1".
+    r"|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[\sT-]+\d{1,2}:\d{2}(?::\d{2})?)?)"
     r"\s+(?P<name>.+)$"
 )
+
+_LIST_DATE_TOKEN_RE = re.compile(r"^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T-]\d{1,2}:\d{2}(?::\d{2})?)?$")
+_LIST_TIME_TOKEN_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$")
 
 _DOS_LIST_RE = re.compile(
     r"^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\s+\d{1,2}:\d{2}\s*(?:[AaPp][Mm])?\s+"
@@ -2848,8 +2853,21 @@ def _parse_list_line(line: str):
 
     if text[0] in "dl-":
         parts = text.split(None, 8)
+        name = None
         if len(parts) >= 9:
             name = parts[8]
+        else:
+            # Short Unix-style line: the name is whatever follows the date (and time) column.
+            tokens = text.split()
+            for i, token in enumerate(tokens[1:], start=1):
+                if _LIST_DATE_TOKEN_RE.match(token):
+                    j = i + 1
+                    if j < len(tokens) and _LIST_TIME_TOKEN_RE.match(tokens[j]):
+                        j += 1
+                    if j < len(tokens):
+                        name = text.split(None, j)[j]
+                    break
+        if name:
             if " -> " in name:
                 name = name.split(" -> ", 1)[0]
             name = name.strip()
@@ -2880,7 +2898,51 @@ def _sorted_entries(entries: dict) -> list[tuple[str, bool]]:
     return sorted(entries.items(), key=lambda e: (not e[1], e[0].lower()))
 
 
+# What each server's listing supports, learned once per session so later folders only
+# send the command that works. Console servers (Aurora, FSD, minftpd) answer only a
+# plain LIST, and a command they don't know can stall until the timeout - repeating
+# MLSD / LIST -a / NLST on every folder is what made browsing them slow.
+_FTP_LIST_HINTS: dict[str, dict] = {}
+_FTP_LIST_LOCK = threading.Lock()
+_FTP_SLOW_LISTING_SECONDS = 3.0
+
+
+def _ftp_list_hints(ftp: ftplib.FTP) -> dict:
+    with _FTP_LIST_LOCK:
+        return _FTP_LIST_HINTS.setdefault(ftp.host or "", {"bad": set()})
+
+
+def _ftp_server_has_mlsd(ftp: ftplib.FTP) -> bool:
+    """Only use MLSD when FEAT advertises it, as RFC 3659 intends."""
+    try:
+        reply = ftp.sendcmd("FEAT")
+    except ftplib.all_errors:
+        return False
+    return any(line.strip().upper().startswith(("MLSD", "MLST")) for line in reply.splitlines()[1:])
+
+
+def _ftp_data_command(ftp: ftplib.FTP, hints: dict, command: str, steps: list, run):
+    """Run one listing command. A refusal marks it unsupported for this host; a stall or
+    dropped connection also does, then re-raises because the control connection can no
+    longer be trusted (the caller reconnects)."""
+    started = time.monotonic()
+    try:
+        return run()
+    except (ftplib.error_perm, ftplib.error_temp, ftplib.error_reply, ftplib.error_proto):
+        hints["bad"].add(command)
+        return None
+    except (OSError, EOFError):
+        hints["bad"].add(command)
+        log_event(f"FTP: {command} stalled on {ftp.host} - not using it again this session.")
+        raise
+    finally:
+        steps.append(f"{command} {time.monotonic() - started:.1f}s")
+
+
 def ftp_list_dir(ftp: ftplib.FTP, path: str) -> tuple[str, list[tuple[str, bool]]]:
+    started = time.monotonic()
+    steps: list[str] = []
+    hints = _ftp_list_hints(ftp)
     target = ftp_normalize_path(path)
     ftp.cwd(target)
     try:
@@ -2888,38 +2950,58 @@ def ftp_list_dir(ftp: ftplib.FTP, path: str) -> tuple[str, list[tuple[str, bool]
     except Exception:
         actual = target
 
-    try:
-        entries: dict = {}
-        typed_all = True
-        for name, facts in ftp.mlsd():
-            kind = str(facts.get("type", "")).lower()
-            if kind in ("cdir", "pdir") or name in (".", ".."):
-                continue
-            if not kind:
-                typed_all = False
-                break
-            if kind.startswith("os.unix=slink") or kind.startswith("os.unix=symlink"):
-                entries[name] = _ftp_probe_is_dir(ftp, actual, name)
-            else:
-                entries[name] = kind == "dir"
-        if typed_all and entries:
-            return actual, _sorted_entries(entries)
-    except Exception:
-        pass
+    def finish(entries: dict) -> tuple[str, list[tuple[str, bool]]]:
+        took = time.monotonic() - started
+        if took >= _FTP_SLOW_LISTING_SECONDS:
+            log_event(f"FTP: listing {actual} on {ftp.host} took {took:.1f}s ({', '.join(steps)})")
+        return actual, _sorted_entries(entries)
+
+    if "mlsd" not in hints:
+        hints["mlsd"] = _ftp_server_has_mlsd(ftp)
+    if hints["mlsd"] and "MLSD" not in hints["bad"]:
+        rows = _ftp_data_command(ftp, hints, "MLSD", steps, lambda: list(ftp.mlsd()))
+        if rows is not None:
+            entries: dict = {}
+            typed_all = True
+            for name, facts in rows:
+                kind = str(facts.get("type", "")).lower()
+                if kind in ("cdir", "pdir") or name in (".", ".."):
+                    continue
+                if not kind:
+                    typed_all = False
+                    break
+                if kind.startswith("os.unix=slink") or kind.startswith("os.unix=symlink"):
+                    entries[name] = _ftp_probe_is_dir(ftp, actual, name)
+                else:
+                    entries[name] = kind == "dir"
+            if typed_all:
+                return finish(entries)
+            hints["bad"].add("MLSD")
 
     entries = {}
     listed_ok = False
+    unreadable = False
     uncertain: list[str] = []
-    for command in ("LIST -a", "LIST"):
+    preferred = hints.get("list_cmd")
+    # Plain LIST first: "-a" only adds hidden files, and console servers can stall on it.
+    commands = [c for c in dict.fromkeys([preferred, "LIST", "LIST -a"])
+                if c and c not in hints["bad"]]
+    for command in commands:
         lines: list[str] = []
-        try:
-            ftp.retrlines(command, lines.append)
-        except Exception:
+        if _ftp_data_command(ftp, hints, command, steps,
+                             lambda c=command: ftp.retrlines(c, lines.append)) is None \
+                and command in hints["bad"]:
             continue
         parsed = [p for p in (_parse_list_line(l) for l in lines) if p]
-        if command == "LIST -a" and not parsed and lines:
-            continue
+        meaningful = [l for l in lines if l.strip() and not l.strip().lower().startswith("total ")]
+        if meaningful and not parsed:
+            unreadable = True
+            sample = " | ".join(l.strip() for l in lines[:3])
+            log_event(f"FTP: could not read the {command} reply for {actual} - first lines: {sample}")
+        if parsed:
+            hints["list_cmd"] = command
         listed_ok = True
+        unreadable = unreadable and not parsed
         for name, kind in parsed:
             if kind is None:
                 uncertain.append(name)
@@ -2928,23 +3010,21 @@ def ftp_list_dir(ftp: ftplib.FTP, path: str) -> tuple[str, list[tuple[str, bool]
                 entries[name] = kind
         break
 
-    nlst_names: list[str] = []
-    try:
-        nlst_names = [n.rsplit("/", 1)[-1].strip() for n in ftp.nlst()]
-    except Exception:
-        nlst_names = []
-    for name in nlst_names:
-        if name and name not in (".", "..") and name not in entries:
-            uncertain.append(name)
-            entries[name] = False
+    # NLST only as a fallback, when LIST failed or could not be read.
+    if (not listed_ok or unreadable) and "NLST" not in hints["bad"]:
+        names = _ftp_data_command(ftp, hints, "NLST", steps, ftp.nlst) or []
+        for name in (n.rsplit("/", 1)[-1].strip() for n in names):
+            if name and name not in (".", "..") and name not in entries:
+                uncertain.append(name)
+                entries[name] = False
 
     if not listed_ok and not entries:
-        return actual, []
+        return finish({})
 
     for name in dict.fromkeys(uncertain):
         entries[name] = _ftp_probe_is_dir(ftp, actual, name)
 
-    return actual, _sorted_entries(entries)
+    return finish(entries)
 
 
 def ftp_ensure_dir(ftp: ftplib.FTP, path: str) -> None:

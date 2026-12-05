@@ -3,6 +3,7 @@
 All the logic it calls lives in bman_core.py."""
 from __future__ import annotations
 
+import ftplib
 import io
 import json
 import os
@@ -210,7 +211,22 @@ class FtpBrowserDialog(ctk.CTkToplevel):
             try:
                 if self._ftp is None:
                     self._ftp = ftp_connect(self.cfg)
-                actual, entries = ftp_list_dir(self._ftp, target)
+                try:
+                    actual, entries = ftp_list_dir(self._ftp, target)
+                except ftplib.error_perm:
+                    # The folder is not on this console (e.g. a saved OG Xbox path while
+                    # browsing a 360): open the nearest parent that exists instead.
+                    if target == "/":
+                        raise
+                    target = ftp_parent(target)
+                    while True:
+                        try:
+                            actual, entries = ftp_list_dir(self._ftp, target)
+                            break
+                        except ftplib.error_perm:
+                            if target == "/":
+                                raise
+                            target = ftp_parent(target)
                 post_ui(lambda a=actual, e=entries: self._render(a, e))
                 return
             except Exception as exc:
@@ -6813,13 +6829,7 @@ class ArchiveGUI(ctk.CTk):
 
     def setup_ftp_section(self):
         ctk.CTkLabel(self.settings_view, text="FTP Upload (Xbox / Console)",
-                     font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", pady=(25, 5))
-        ctk.CTkLabel(
-            self.settings_view,
-            text=("Aurora's FTP does not work, use XeXmenu"),
-            wraplength=600,
-            justify="left",
-        ).pack(anchor="w", pady=(0, 10))
+                     font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", pady=(25, 10))
 
         ftp_grid = ctk.CTkFrame(self.settings_view, fg_color="transparent")
         ftp_grid.pack(anchor="w", fill="x")
