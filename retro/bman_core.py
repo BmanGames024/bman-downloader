@@ -782,14 +782,83 @@ def grab_archive_credentials() -> dict:
                     "cookies": data.get("cookies") or [],
                     "s3": data.get("s3") or {},
                     "screenname": data.get("screenname", ""),
+                    "s3_verified": data.get("s3_verified", ""),
                 }
         except Exception:
             pass
-    return {"cookies": [], "s3": {}, "screenname": ""}
+    return {"cookies": [], "s3": {}, "screenname": "", "s3_verified": ""}
 
 def has_archive_keys() -> bool:
     s3 = grab_archive_credentials().get("s3") or {}
     return bool(s3.get("access") and s3.get("secret"))
+
+
+def archive_keys_were_verified() -> bool:
+    """True if the saved keys are the exact ones archive.org accepted the last time they were checked."""
+    creds = grab_archive_credentials()
+    s3 = creds.get("s3") or {}
+    return bool(s3.get("access") and s3.get("secret")
+                and creds.get("s3_verified") == _archive_key_fingerprint(s3["access"], s3["secret"]))
+
+
+def _archive_key_fingerprint(access: str, secret: str) -> str:
+    return hashlib.sha256(f"{access}:{secret}".encode("utf-8")).hexdigest()
+
+
+# Results of verify_archive_s3_keys()
+KEYS_OK = "ok"                  # archive.org accepted the keys and said whose account they are
+KEYS_REJECTED = "rejected"      # archive.org answered and said the keys are not valid
+KEYS_UNREACHABLE = "unreachable"  # no clear answer (no internet, archive.org down, odd reply)
+
+ARCHIVE_KEY_CHECK_TIMEOUT = 20
+
+
+def verify_archive_s3_keys(access: str, secret: str) -> tuple[str, str, str]:
+    """Ask archive.org whose account these S3 keys belong to.
+
+    Same check the official `ia configure --check` tool uses: GET
+    s3.us.archive.org/?check_auth=1 signed with the keys. A good pair comes back
+    with the account's screen name; a bad pair comes back with an error.
+    Returns (result, account name, message). Runs a network request, so call it
+    off the UI thread.
+    """
+    access, secret = (access or "").strip(), (secret or "").strip()
+    if not access or not secret:
+        return KEYS_REJECTED, "", "Enter both an access key and a secret key."
+    if curl_cffi_requests is None:
+        return KEYS_UNREACHABLE, "", "The HTTP library isn't available, so the keys can't be checked."
+
+    session = curl_cffi_requests.Session(impersonate="chrome124")
+    try:
+        resp = session.get(f"{ARCHIVE_S3_BASE_URL}/", params={"check_auth": "1"},
+                           headers={"Authorization": f"LOW {access}:{secret}"},
+                           timeout=ARCHIVE_KEY_CHECK_TIMEOUT)
+    except Exception as exc:
+        return KEYS_UNREACHABLE, "", f"Could not reach archive.org to check the keys ({exc})."
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass
+
+    status = resp.status_code
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    error = str(data.get("error") or "").strip() if isinstance(data, dict) else ""
+
+    if status == 200 and isinstance(data, dict) and not error:
+        name = str(data.get("screenname") or data.get("username") or data.get("itemname") or "").strip()
+        if name:
+            return KEYS_OK, name, f"Verified - signed in to archive.org as {name}."
+        return KEYS_UNREACHABLE, "", "archive.org answered, but did not say whose keys these are. Try again."
+    if error or status in (401, 403):
+        detail = error or f"HTTP {status}"
+        return KEYS_REJECTED, "", f"archive.org rejected these keys ({detail})."
+    if status == 429 or status >= 500:
+        return KEYS_UNREACHABLE, "", f"archive.org is busy or down right now (HTTP {status}). Try again shortly."
+    return KEYS_UNREACHABLE, "", f"Unexpected answer from archive.org (HTTP {status}). Try again."
 
 def load_settings() -> dict:
     try:
@@ -2003,15 +2072,26 @@ def save_archive_credentials(user_val: str, sig_val: str) -> None:
         ],
         "s3": existing.get("s3", {}),
         "screenname": existing.get("screenname", ""),
+        "s3_verified": existing.get("s3_verified", ""),
     })
 
-def save_archive_s3_keys(access: str, secret: str) -> None:
+def save_archive_s3_keys(access: str, secret: str, screenname: str = "", verified: bool = False) -> None:
+    """Store the keys. `verified` marks them as accepted by verify_archive_s3_keys()."""
     existing = grab_archive_credentials()
     _write_archive_credentials({
         "cookies": existing.get("cookies", []),
         "s3": {"access": access, "secret": secret},
-        "screenname": existing.get("screenname", ""),
+        "screenname": screenname or existing.get("screenname", ""),
+        "s3_verified": _archive_key_fingerprint(access, secret) if verified else "",
     })
+
+
+def forget_archive_key_verification() -> None:
+    """archive.org has rejected the saved keys: they no longer count as verified."""
+    existing = grab_archive_credentials()
+    if existing.get("s3_verified"):
+        existing["s3_verified"] = ""
+        _write_archive_credentials(existing)
 
 
 def parse_version(text: str) -> tuple:

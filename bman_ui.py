@@ -29,7 +29,7 @@ from bman_core import (
     DELETE_AFTER_UPLOAD_KEY, delete_after_upload_enabled, delete_local_copies,
     DOWNLOAD_SETTINGS, DownloadSetting, Downloader, EXTRACT_DIR, FATX_IMPORT_ERROR,
     FTP_STATE, Files, FtpConfig, GameCollection, HDD_COMMON_PATHS, HDD_COMMON_PATHS_NORMAL,
-    HDD_LOCK,
+    HDD_LOCK, HDD_SUPPORTED, HDD_UNSUPPORTED_REASON,
     HDD_MAX_NAME, HDD_MODE_FATX, HDD_MODE_NORMAL, HDD_POLL_MS, HDD_RENAME_AT, HDD_STATE,
     HddConfig,
     IS_FROZEN, Index, LOG_QUEUE, MAX_FTP_PARALLEL, MAX_HDD_PARALLEL, NORMAL_MAX_NAME,
@@ -52,7 +52,9 @@ from bman_core import (
     find_unextracted_archives, format_size, ftp_connect, ftp_join, ftp_mode_name,
     ftp_list_dir, ftp_normalize_path, ftp_parent, ftp_test_connection, ftp_upload_tree,
     get_collection, get_download_settings, grab_archive_credentials,
-    handle_post_download, has_archive_keys, hdd_join, hdd_normalize_path, hdd_open_volume,
+    handle_post_download, has_archive_keys,
+    KEYS_OK, KEYS_REJECTED, archive_keys_were_verified, forget_archive_key_verification,
+    verify_archive_s3_keys, hdd_join, hdd_normalize_path, hdd_open_volume,
     hdd_name_problem, hdd_parent, hdd_suggest_name, hdd_test_connection,
     hdd_title_needs_rename, hdd_upload_folder, is_dlc_entry, list_normal_partitions, load_collections,
     load_cached_community_collection, load_community_cache, load_ftp_config, load_hdd_config,
@@ -1237,7 +1239,7 @@ class CollectionQueueDialog(ctk.CTkToplevel):
 
 class ApiKeysRequiredDialog(ctk.CTkToplevel):
 
-    def __init__(self, master):
+    def __init__(self, master, reason: str | None = None):
         super().__init__(master)
         self.title("API Keys Needed")
         self.geometry("500x265")
@@ -1249,11 +1251,13 @@ class ApiKeysRequiredDialog(ctk.CTkToplevel):
                      anchor="w", justify="left").pack(anchor="w", padx=20, pady=(20, 8))
         ctk.CTkLabel(
             self,
-            text=("Archive.org requires an account to download these items, so this app "
-                  "needs your archive.org API keys before it can be used.\n\n"
-                  "Open the settings below, click Grab API Keys to get them, then paste "
-                  "both keys in and hit Save. They do not expire -- this is a one-time "
-                  "setup."),
+            text=(reason or
+                  ("Archive.org requires an account to download these items, so this app "
+                   "needs your archive.org API keys before it can be used.\n\n"
+                   "Open the settings below, click Grab API Keys to get them, then paste "
+                   "both keys in and hit Save. The app checks them with archive.org and "
+                   "unlocks once they are confirmed. They do not expire -- this is a "
+                   "one-time setup.")),
             wraplength=450, justify="left", anchor="w",
         ).pack(anchor="w", fill="x", padx=20, pady=(0, 14))
 
@@ -2942,6 +2946,12 @@ class ArchiveGUI(ctk.CTk):
         self._post_thread = None
         self._api_locked = False
         self._api_dialog_open = False
+        # "checking" until archive.org confirms the saved keys, then "ok";
+        # "locked" when there are no keys or archive.org did not accept them.
+        self._key_state = "checking"
+        self._key_checking = False
+        self._key_save_checking = False
+        self._archive_status = None
         self._setting_save_jobs = {}
 
         self.ftp_config = load_ftp_config()
@@ -3261,15 +3271,72 @@ class ArchiveGUI(ctk.CTk):
 
 
     def _enforce_api_keys(self, show_popup: bool = True) -> bool:
-        if has_archive_keys():
+        """Startup gate: the app stays locked until archive.org confirms the saved keys."""
+        if self._key_state == "ok":
             self._set_locked(False)
             return True
-        self._set_locked(True)
-        if show_popup:
-            self.show_api_keys_dialog()
+        if not has_archive_keys():
+            self._key_state = "locked"
+            self._set_locked(True)
+            self._set_archive_status(
+                "No API keys saved yet. The app unlocks once archive.org confirms your keys.", ok=False)
+            if show_popup:
+                self.show_api_keys_dialog()
+            return False
+        self._start_saved_key_check()
         return False
 
-    def _set_locked(self, locked: bool) -> None:
+    def _start_saved_key_check(self) -> None:
+        if self._key_checking:
+            return
+        s3 = grab_archive_credentials().get("s3") or {}
+        access, secret = s3.get("access", ""), s3.get("secret", "")
+        self._key_checking = True
+        self._key_state = "checking"
+        self._set_locked(True, show_settings=False)
+        self._set_archive_status("Checking your saved keys with archive.org...", ok=None)
+
+        def worker():
+            result, name, message = verify_archive_s3_keys(access, secret)
+            post_ui(lambda: self._on_saved_key_check(access, secret, result, name, message))
+
+        threading.Thread(target=worker, daemon=True, name="archive-key-check").start()
+
+    def _on_saved_key_check(self, access: str, secret: str, result: str, name: str, message: str) -> None:
+        self._key_checking = False
+        s3 = grab_archive_credentials().get("s3") or {}
+        if (s3.get("access"), s3.get("secret")) != (access, secret) or self._key_state == "ok":
+            return                      # new keys were saved (and checked) while this ran
+        if result == KEYS_OK:
+            save_archive_s3_keys(access, secret, screenname=name, verified=True)
+            self._refresh_archive_credentials()
+            self._unlock_after_key_check(message)
+            log_event("Archive.org API keys verified.")
+            return
+        if result != KEYS_REJECTED and archive_keys_were_verified():
+            # archive.org accepted these exact keys before and just can't be reached now.
+            self._unlock_after_key_check(
+                f"{message} Using the keys archive.org accepted last time.")
+            log_event(f"Archive.org key check skipped, using previously verified keys: {message}")
+            return
+        if result == KEYS_REJECTED:
+            forget_archive_key_verification()
+            text = f"{message} Grab a fresh pair of keys and press Save."
+        else:
+            text = (f"{message} Your keys have not been confirmed yet, so the app stays "
+                    "locked. Check your internet connection and press Save to try again.")
+        self._key_state = "locked"
+        self._set_locked(True)
+        self._set_archive_status(text, ok=False)
+        log_event(f"Archive.org key check failed: {message}")
+        self.show_api_keys_dialog(text)
+
+    def _unlock_after_key_check(self, text: str) -> None:
+        self._key_state = "ok"
+        self._set_locked(False)
+        self._set_archive_status(text, ok=True)
+
+    def _set_locked(self, locked: bool, show_settings: bool = True) -> None:
         self._api_locked = locked
         state = "disabled" if locked else "normal"
         for btn in (getattr(self, "sidebar_btn_library", None),
@@ -3280,18 +3347,18 @@ class ArchiveGUI(ctk.CTk):
                 btn.configure(state=state)
             except Exception:
                 pass
-        if locked:
+        if locked and show_settings:
             try:
                 self.select_tab("settings")
             except Exception:
                 pass
 
-    def show_api_keys_dialog(self) -> None:
+    def show_api_keys_dialog(self, reason: str | None = None) -> None:
         if getattr(self, "_api_dialog_open", False):
             return
         self._api_dialog_open = True
         try:
-            ApiKeysRequiredDialog(self)
+            ApiKeysRequiredDialog(self, reason)
         except Exception as exc:
             log_event(f"Could not show the API key prompt: {exc}")
             self._api_dialog_open = False
@@ -3319,14 +3386,25 @@ class ArchiveGUI(ctk.CTk):
             pass
 
     def require_api_keys(self) -> bool:
-        if has_archive_keys():
+        if self._key_state == "ok":
             return True
-        self._enforce_api_keys(show_popup=True)
+        if self._key_state == "checking":
+            try:
+                from tkinter import messagebox
+                messagebox.showinfo("Checking API Keys",
+                                    "Still checking your archive.org keys. Try again in a moment.",
+                                    parent=self)
+            except Exception:
+                pass
+            return False
+        self._set_locked(True)
+        self.show_api_keys_dialog()
         return False
 
     def select_tab(self, name: str, force: bool = False):
-        if getattr(self, "_api_locked", False) and not force and name in (
-                "library", "themes", "gamerpics", "downloads", "collections", "community"):
+        if (getattr(self, "_api_locked", False) and not force
+                and getattr(self, "_key_state", "") != "checking" and name in (
+                "library", "themes", "gamerpics", "downloads", "collections", "community")):
             self.show_api_keys_dialog()
             return
 
@@ -3717,7 +3795,7 @@ class ArchiveGUI(ctk.CTk):
 
     def _poll_hdd(self):
         try:
-            if self.hdd_config.is_configured() and not self._bulk_running and not self.is_downloading:
+            if HDD_SUPPORTED and self.hdd_config.is_configured() and not self._bulk_running and not self.is_downloading:
                 self._start_hdd_check(manual=False)
         except Exception:
             pass
@@ -3725,6 +3803,9 @@ class ArchiveGUI(ctk.CTk):
             self.after(HDD_POLL_MS, self._poll_hdd)
 
     def _start_hdd_check(self, manual: bool = False):
+        if not HDD_SUPPORTED:
+            self._set_hdd_online(False)
+            return
         if self._hdd_checking:
             return
         self.hdd_config = load_hdd_config()
@@ -3767,7 +3848,7 @@ class ArchiveGUI(ctk.CTk):
             log_event(f"HDD: {self.hdd_config.label} mounted - upload controls enabled.")
 
     def _set_hdd_online(self, online: bool):
-        online = bool(online)
+        online = bool(online) and HDD_SUPPORTED
         changed = (self.hdd_online != online)
         self.hdd_online = online
         HDD_STATE["online"] = online
@@ -6770,21 +6851,27 @@ class ArchiveGUI(ctk.CTk):
 
         button_row = ctk.CTkFrame(self.settings_view, fg_color="transparent")
         button_row.pack(anchor="w")
-        ctk.CTkButton(button_row, text="Save", command=self.save_s3_keys_action).pack(side="left")
+        self.s3_save_btn = ctk.CTkButton(button_row, text="Save", command=self.save_s3_keys_action)
+        self.s3_save_btn.pack(side="left")
         ctk.CTkButton(button_row, text="Grab API Keys", fg_color="transparent", border_width=1,
                       command=self.open_s3_keys_page).pack(side="left", padx=(10, 0))
 
         self.archive_status_lbl = ctk.CTkLabel(self.settings_view, text="", justify="left", wraplength=600)
         self.archive_status_lbl.pack(anchor="w", pady=(8, 0))
-        self._set_archive_status(
-            "API keys saved." if s3.get("access") and s3.get("secret")
-            else "No API keys saved. Downloads still work, but keys avoid rate limits.",
-            ok=bool(s3.get("access") and s3.get("secret")),
-        )
+        if self._archive_status:
+            self._set_archive_status(*self._archive_status)
+        elif s3.get("access") and s3.get("secret"):
+            self._set_archive_status("Checking your saved keys with archive.org...", ok=None)
+        else:
+            self._set_archive_status(
+                "No API keys saved yet. The app unlocks once archive.org confirms your keys.", ok=False)
 
-    def _set_archive_status(self, text: str, ok: bool = True) -> None:
+    def _set_archive_status(self, text: str, ok: bool | None = True) -> None:
+        """ok=True green, ok=False red, ok=None grey (still checking)."""
+        self._archive_status = (text, ok)
+        color = "gray" if ok is None else ("green" if ok else "#d97070")
         try:
-            self.archive_status_lbl.configure(text=text, text_color="green" if ok else "#d97070")
+            self.archive_status_lbl.configure(text=text, text_color=color)
         except Exception:
             pass
 
@@ -6806,20 +6893,54 @@ class ArchiveGUI(ctk.CTk):
             self._set_archive_status(f"Could not open a browser ({exc}). Go to {ARCHIVE_S3_KEYS_URL}", ok=False)
 
     def save_s3_keys_action(self):
+        """Keys are only saved, and the app only unlocks, once archive.org accepts them."""
         access = self.s3_access_entry.get().strip()
         secret = self.s3_secret_entry.get().strip()
         if not access or not secret:
             self._set_archive_status("Enter both an access key and a secret key.", ok=False)
             return
-        save_archive_s3_keys(access, secret)
-        self._refresh_archive_credentials()
-        self._set_archive_status("API keys saved. The app is unlocked.", ok=True)
-        log_event("Archive.org API keys saved.")
-        self._enforce_api_keys(show_popup=False)
+        if self._key_save_checking:
+            return
+        self._key_save_checking = True
+        self._set_archive_status("Checking these keys with archive.org...", ok=None)
+        try:
+            self.s3_save_btn.configure(state="disabled")
+        except Exception:
+            pass
+
+        def worker():
+            result, name, message = verify_archive_s3_keys(access, secret)
+            post_ui(lambda: self._on_entered_keys_checked(access, secret, result, name, message))
+
+        threading.Thread(target=worker, daemon=True, name="archive-key-check").start()
+
+    def _on_entered_keys_checked(self, access: str, secret: str, result: str, name: str,
+                                 message: str) -> None:
+        self._key_save_checking = False
+        try:
+            self.s3_save_btn.configure(state="normal")
+        except Exception:
+            pass
+        if result == KEYS_OK:
+            save_archive_s3_keys(access, secret, screenname=name, verified=True)
+            self._refresh_archive_credentials()
+            self._unlock_after_key_check(f"{message} Keys saved and the app is unlocked.")
+            log_event("Archive.org API keys verified and saved.")
+            return
+        if result == KEYS_REJECTED:
+            text = (f"{message} Nothing was saved. Make sure you copied both keys from "
+                    "the Grab API Keys page.")
+        else:
+            text = (f"{message} Nothing was saved - the keys have to be confirmed by "
+                    "archive.org before the app unlocks.")
+        self._set_archive_status(text, ok=False)
+        log_event(f"Archive.org key check failed: {message}")
 
     def clear_s3_keys_action(self):
-        _write_archive_credentials({"cookies": [], "s3": {}, "screenname": ""})
+        _write_archive_credentials({"cookies": [], "s3": {}, "screenname": "", "s3_verified": ""})
         self._refresh_archive_credentials()
+        self._key_state = "locked"
+        self._set_locked(True)
         for entry in (getattr(self, "s3_access_entry", None), getattr(self, "s3_secret_entry", None)):
             try:
                 entry.delete(0, "end")
@@ -6990,7 +7111,9 @@ class ArchiveGUI(ctk.CTk):
 
 
     def setup_hdd_section(self):
-        ctk.CTkLabel(self.settings_view, text="Hard Drive (direct)",
+        title = "Hard Drive (direct)" if HDD_SUPPORTED else "Hard Drive (direct) - Windows only"
+        ctk.CTkLabel(self.settings_view, text=title,
+                     text_color=None if HDD_SUPPORTED else "gray",
                      font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", pady=(25, 5))
         ctk.CTkLabel(
             self.settings_view, justify="left", anchor="w", text_color="gray",
@@ -7076,12 +7199,38 @@ class ArchiveGUI(ctk.CTk):
                                            anchor="w", justify="left", wraplength=720)
         self.hdd_status_lbl.pack(anchor="w", pady=(6, 0))
 
-        if fatx360 is None:
+        if not HDD_SUPPORTED:
+            self._grey_out_hdd_section()
+        elif fatx360 is None:
             self._set_hdd_status(f"FATX support unavailable: {FATX_IMPORT_ERROR}", error=True)
         elif not cfg.is_configured():
             self._set_hdd_status("Not set up yet - press Refresh, pick a drive, then Scan.")
         else:
             self._set_hdd_status(f"Saved: {cfg.label}{cfg.default_path}")
+
+    def _grey_out_hdd_section(self):
+        """Not on Windows: show the Hard Drive settings, but nothing in them can be used."""
+        for widget in (self.hdd_mode_btn, self.hdd_drive_menu, self.hdd_refresh_btn,
+                       self.hdd_part_menu, self.hdd_scan_btn, self.hdd_path_entry,
+                       self.hdd_browse_btn, self.hdd_parallel_slider, self.hdd_save_btn,
+                       self.hdd_test_btn):
+            try:
+                widget.configure(state="disabled")
+            except Exception:
+                pass
+        for widget in (self.hdd_parallel_lbl,):
+            try:
+                widget.configure(text_color="gray")
+            except Exception:
+                pass
+        try:
+            self.hdd_test_btn.configure(fg_color="gray40")
+        except Exception:
+            pass
+        try:
+            self.hdd_status_lbl.configure(text=HDD_UNSUPPORTED_REASON, text_color="gray")
+        except Exception:
+            pass
 
     def _update_hdd_parallel_label(self, value):
         count = max(1, min(MAX_HDD_PARALLEL, int(round(float(value)))))
@@ -7124,6 +7273,8 @@ class ArchiveGUI(ctk.CTk):
             self._set_hdd_status("Press Refresh and pick a drive, then Scan.")
 
     def refresh_hdd_drives_action(self):
+        if not HDD_SUPPORTED:
+            return
         if fatx360 is None:
             self._set_hdd_status(f"FATX support unavailable: {FATX_IMPORT_ERROR}", error=True)
             return
@@ -7341,17 +7492,23 @@ class ArchiveGUI(ctk.CTk):
         return cfg
 
     def save_hdd_action(self):
+        if not HDD_SUPPORTED:
+            return
         self.hdd_config = self._read_hdd_form()
         save_hdd_config(self.hdd_config)
         self._set_hdd_status("HDD settings saved. Checking the drive...")
         self._start_hdd_check(manual=True)
 
     def test_hdd_action(self):
+        if not HDD_SUPPORTED:
+            return
         self.hdd_config = self._read_hdd_form()
         save_hdd_config(self.hdd_config)
         self._start_hdd_check(manual=True)
 
     def browse_default_hdd_path(self):
+        if not HDD_SUPPORTED:
+            return
         self.hdd_config = self._read_hdd_form()
         save_hdd_config(self.hdd_config)
         if not self.hdd_config.is_configured():
