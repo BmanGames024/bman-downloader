@@ -16,7 +16,7 @@ The Retro Downloader has its own settings in retro\\bman_core.py.
 # ============================================================================
 # Raise APP_VERSION for every release and set the same number in version.json on GitHub.
 
-APP_VERSION = "1.88"
+APP_VERSION = "1.89"
 
 # version.json the app checks for updates (version, url, sha256, notes)
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/BmanGames024/bman-downloader/refs/heads/main/version.json"
@@ -26,6 +26,14 @@ MIN_UPDATE_BYTES = 5 * 1024 * 1024
 
 # tries to download an update before giving up
 UPDATE_DOWNLOAD_ATTEMPTS = 3
+
+# Running from the .py files (Mac, Linux, or Windows without the exe): the update
+# installs the "Source code (zip)" of the same GitHub release instead of the exe.
+# version.json may set "source_url" (and "source_sha256") to point somewhere else.
+SOURCE_UPDATE_REPO = "BmanGames024/bman-downloader"
+
+# a downloaded source zip smaller than this is treated as broken
+MIN_SOURCE_UPDATE_BYTES = 100 * 1024
 
 
 # ============================================================================

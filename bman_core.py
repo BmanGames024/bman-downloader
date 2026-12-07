@@ -56,6 +56,7 @@ except Exception as _fatx_exc:
 # folder, while sys.argv[0] is the actual BmanDownloader.exe the user ran.
 from bman_settings import (  # noqa: F401  - settings for the coder, see bman_settings.py
     APP_VERSION, UPDATE_MANIFEST_URL, MIN_UPDATE_BYTES, UPDATE_DOWNLOAD_ATTEMPTS,
+    SOURCE_UPDATE_REPO, MIN_SOURCE_UPDATE_BYTES,
     ARCHIVE_SOURCES, CONTENT_SOURCES, OG_XBOX_SOURCES, INDIE_SOURCE, INDIE_TITLE_ID,
     INDIE_CONTENT_TYPE, WALLPAPER_SOURCE, EXCLUDED_EXTENSIONS, ARCHIVE_BASE_URL,
     ARCHIVE_S3_BASE_URL, ARCHIVE_S3_KEYS_URL, ARCHIVE_METADATA_URL, SPOOF,
@@ -3366,8 +3367,150 @@ def _has_iso(root: Path, max_depth: int = 6) -> bool:
             continue
     return False
 
+# Content type folders that belong *inside* a title ID folder
+# (Content\0000000000000000\<title ID>\<content type>\). They are 8 hex digits
+# too, so they must never be mistaken for a title ID of their own.
+CONTENT_TYPE_DIRS = {
+    "00000001",   # saved games
+    "00000002",   # marketplace content / DLC
+    "00000003",   # publisher content
+    "00004000",   # installed game
+    "00007000",   # games on demand
+    "000B0000",   # title updates
+    "00020000",   # gamer pictures
+    "00030000",   # themes
+    "00080000",   # demos
+    "00090000",   # videos
+    "000D0000",   # arcade titles
+}
+
+# Content type folders that downloads sometimes ship *next to* the game's title ID
+# folder instead of inside it; these are moved into place automatically.
+STRAY_CONTENT_TYPE_DIRS = ("000B0000", "00000002")
+
+STFS_TITLE_ID_OFFSET = 0x360
+
+
 def _looks_like_content_dir(path: Path) -> bool:
-    return bool(TITLE_ID_DIR_RE.match(path.name))
+    return bool(TITLE_ID_DIR_RE.match(path.name)) and path.name.upper() not in CONTENT_TYPE_DIRS
+
+
+def stfs_title_id(path: Path) -> str:
+    """The title ID in an Xbox 360 package's header ('4156091D'), or '' if it is not a package."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(STFS_TITLE_ID_OFFSET + 4)
+    except OSError:
+        return ""
+    if len(head) < STFS_TITLE_ID_OFFSET + 4 or head[:4] not in STFS_MAGICS:
+        return ""
+    value = int.from_bytes(head[STFS_TITLE_ID_OFFSET:STFS_TITLE_ID_OFFSET + 4], "big")
+    return f"{value:08X}" if value else ""
+
+
+def _packages_title_id(folder: Path, limit: int = 200) -> str:
+    """The title ID most of the packages in `folder` say they belong to, or ''."""
+    votes: dict[str, int] = {}
+    checked = 0
+    try:
+        for path in folder.rglob("*"):
+            if checked >= limit:
+                break
+            try:
+                if not path.is_file():
+                    continue
+            except OSError:
+                continue
+            checked += 1
+            tid = stfs_title_id(path)
+            if tid:
+                votes[tid] = votes.get(tid, 0) + 1
+    except OSError:
+        pass
+    return max(votes, key=lambda t: (votes[t], t)) if votes else ""
+
+
+def _merge_folder_into(src: Path, dst: Path) -> list[str]:
+    """Move everything in src into dst (merging folders), then remove src if it ends up
+    empty. A file already at dst is kept; the copy in src is dropped only if it is the
+    same size. Returns the paths (relative to src) that had to be left behind."""
+    if not dst.exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+        return []
+    left: list[str] = []
+    for child in list(src.iterdir()):
+        target = dst / child.name
+        if child.is_dir() and target.is_dir():
+            left += [f"{child.name}\\{rest}" for rest in _merge_folder_into(child, target)]
+        elif not target.exists():
+            shutil.move(str(child), str(target))
+        elif child.is_file() and target.is_file() and child.stat().st_size == target.stat().st_size:
+            child.unlink()                              # same file twice: keep the one in place
+        else:
+            left.append(child.name)
+    try:
+        src.rmdir()
+    except OSError:
+        pass
+    return left
+
+
+def gather_stray_content_folders(game_dir: Path, max_depth: int = CONTENT_SCAN_DEPTH_HINTED) -> int:
+    r"""Move 000B0000 / 00000002 folders that sit next to a title ID folder into it.
+
+    Some downloads (mostly DLC) unpack as
+        <game>\4156091D\...        and   <game>\000B0000\...
+    when the console wants
+        <game>\4156091D\000B0000\...
+    The title ID each stray folder belongs to comes from its packages' headers; if
+    they can't be read and there is exactly one title ID folder beside it, that one
+    is used. A stray folder on its own (no title ID folder beside it) is only moved
+    when its packages name the title. Title ID folders themselves are never looked
+    inside, so a correctly laid out download is left exactly as it is.
+    Returns how many folders were moved."""
+    moved = 0
+    level = [game_dir]
+    for _ in range(max(1, int(max_depth))):
+        next_level: list[Path] = []
+        for folder in level:
+            try:
+                subdirs = sorted(c for c in folder.iterdir() if c.is_dir() and c.name != "GOD_Output")
+            except OSError:
+                continue
+            strays = [c for c in subdirs if c.name.upper() in STRAY_CONTENT_TYPE_DIRS]
+            title_dirs = [c for c in subdirs if _looks_like_content_dir(c)]
+            next_level += [c for c in subdirs if not TITLE_ID_DIR_RE.match(c.name)]
+
+            for stray in strays:
+                title_id = _packages_title_id(stray)
+                if not title_id:
+                    if len(title_dirs) != 1:
+                        if title_dirs:
+                            log_event(f"Left {stray.name} beside {', '.join(d.name for d in title_dirs)} "
+                                      f"in {folder.name}: can't tell which game it belongs to.")
+                        continue
+                    title_id = title_dirs[0].name
+                existing = next((d for d in title_dirs if d.name.upper() == title_id), None)
+                target = (existing or folder / title_id) / stray.name.upper()
+                try:
+                    left = _merge_folder_into(stray, target)
+                except OSError as exc:
+                    log_event(f"Could not move {stray.name} into {title_id}\\{stray.name} "
+                              f"in {folder.name}: {exc}")
+                    continue
+                moved += 1
+                log_event(f"Moved stray {stray.name} folder into {title_id}\\{stray.name.upper()}\\ "
+                          f"({game_dir.name})")
+                if left:
+                    log_event(f"  Kept {len(left)} file(s) in {stray.name} that differ from ones "
+                              f"already in {title_id}\\{stray.name.upper()}: {', '.join(left[:5])}")
+                if existing is None:
+                    title_dirs.append(folder / title_id)
+        level = next_level
+        if not level:
+            break
+    return moved
 
 def find_content_upload_roots(game_dir: Path, max_depth: int = CONTENT_SCAN_DEPTH
                               ) -> tuple[Path | None, list[Path]]:
@@ -3520,6 +3663,10 @@ def upload_game_via_ftp(cfg: FtpConfig, game_dir: Path, remote_dir: str,
         return upload_catalog_via_ftp(cfg, game_dir, remote_dir, catalog=catalog,
                                       progress_callback=progress_callback,
                                       cancel_event=cancel_event, max_parallel=max_parallel)
+    try:
+        gather_stray_content_folders(game_dir)
+    except Exception as exc:
+        log_event(f"Stray content folder check failed for {game_dir.name}: {exc}")
     content_hint = entry_is_content(entry)
     kind, path, remote_subfolder = analyze_upload_target(game_dir, content_hint=content_hint)
 
@@ -4341,6 +4488,10 @@ def upload_game_to_hdd(cfg: HddConfig, game_dir: Path, remote_dir: str,
     if catalog is not None:
         return upload_catalog_to_hdd(cfg, game_dir, remote_dir, catalog=catalog,
                                      progress_callback=progress_callback, cancel_event=cancel_event)
+    try:
+        gather_stray_content_folders(game_dir)
+    except Exception as exc:
+        log_event(f"Stray content folder check failed for {game_dir.name}: {exc}")
     content_hint = entry_is_content(entry)
     kind, path, remote_subfolder = analyze_upload_target(game_dir, content_hint=content_hint)
 
@@ -6245,6 +6396,283 @@ def cleanup_update_leftovers(tries: int = 20, delay: float = 1.0) -> None:
     log_event("Could not remove the previous version yet (" + ", ".join(p.name for p in parked)
               + ") - it will be removed on a later start.")
 
+# ---------------------------------------------------------------------------
+# Updating when running from the .py files (Mac, Linux, or Windows from source).
+# The exe updater above is not used for this, and nothing here touches it.
+# ---------------------------------------------------------------------------
+
+SOURCE_UPDATE_WORK_DIR = ".bman_update"       # scratch folder next to the .py files
+SOURCE_UPDATE_BACKUP_DIR = "update_backup"    # what the last update replaced, to undo it by hand
+# Never written by an update, even if a release zip had them: the user's own things.
+SOURCE_UPDATE_KEEP = {"core", "downloads", "extracted", "retro_downloads", "retro_extracted",
+                      SOURCE_UPDATE_WORK_DIR, SOURCE_UPDATE_BACKUP_DIR, ".git", "__pycache__"}
+SOURCE_REQUIRED_FILES = ("BmanDownloader.py", "bman_core.py", "bman_ui.py", "bman_settings.py")
+_SOURCE_APP_VERSION_RE = re.compile(r"""^APP_VERSION\s*=\s*["']([^"']+)["']""", re.M)
+PIP_INSTALL_TIMEOUT = 15 * 60
+
+
+def can_update_from_source() -> tuple[bool, str]:
+    """Whether the Install button can update this copy's .py files, and if not, why."""
+    if IS_FROZEN:
+        return False, "This is the packaged app; it updates itself."
+    if (RUN_DIR / ".git").exists():
+        return False, "this copy is a git checkout, so update it with 'git pull' in its folder."
+    if not os.access(RUN_DIR, os.W_OK):
+        return False, f"the app's folder can't be written to ({RUN_DIR})."
+    return True, ""
+
+
+def source_update_url(manifest: dict) -> str:
+    """The release's source zip: the same tag the exe in version.json was published under."""
+    explicit = str(manifest.get("source_url") or "").strip()
+    if explicit:
+        return explicit
+    match = re.search(r"/releases/download/([^/]+)/", str(manifest.get("url") or ""))
+    tag = match.group(1) if match else "v" + str(manifest.get("version") or "").strip().lstrip("vV")
+    return f"https://github.com/{SOURCE_UPDATE_REPO}/archive/refs/tags/{quote(tag)}.zip"
+
+
+def _download_source_once(url: str, part: Path, want_sha: str, progress_callback) -> None:
+    session = curl_cffi_requests.Session(impersonate="chrome124")
+    try:
+        resp = session.get(url, stream=True, timeout=60, allow_redirects=True)
+        if resp.status_code != 200:
+            message = f"GitHub answered HTTP {resp.status_code} for {url}"
+            if resp.status_code == 429 or resp.status_code >= 500:
+                raise _UpdateRetry(message)
+            raise _UpdateRejected(message)
+        total = 0
+        if not resp.headers.get("Content-Encoding"):
+            try:
+                total = int(resp.headers.get("Content-Length") or 0)
+            except ValueError:
+                total = 0
+        digest = hashlib.sha256()
+        received = 0
+        with open(part, "wb") as handle:
+            for chunk in resp.iter_content(chunk_size=256 * 1024):
+                if not chunk:
+                    continue
+                handle.write(chunk)
+                digest.update(chunk)
+                received += len(chunk)
+                if progress_callback:
+                    progress_callback(int(received / total * 100) if total else 0, received, total)
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass
+    if total and received != total:
+        raise _UpdateRetry(f"the download was cut short at {format_size(received)} of {format_size(total)}")
+    if received < MIN_SOURCE_UPDATE_BYTES:
+        raise _UpdateRejected(f"only {format_size(received)} arrived, which looks like an error "
+                              f"page rather than the app's source code")
+    if want_sha and digest.hexdigest() != want_sha:
+        raise _UpdateRejected("the file does not match the checksum in the update manifest")
+    if not zipfile.is_zipfile(part):
+        raise _UpdateRejected("the file that arrived is not a zip")
+
+
+def _requirement_lines(text: str) -> set[str]:
+    lines = set()
+    for raw in (text or "").splitlines():
+        line = raw.split("#", 1)[0].strip().replace(" ", "").lower()
+        if line:
+            lines.add(line)
+    return lines
+
+
+def _source_update_plan(zf: zipfile.ZipFile, want_version: str) -> list[tuple[str, zipfile.ZipInfo]]:
+    """(path inside the app folder, zip member) for every file the update writes.
+    Raises _UpdateRejected if the zip is not this app at the expected version."""
+    roots = [n[:-len("BmanDownloader.py")] for n in zf.namelist()
+             if n == "BmanDownloader.py" or n.endswith("/BmanDownloader.py")]
+    if not roots:
+        raise _UpdateRejected("the zip does not contain the app (no BmanDownloader.py)")
+    prefix = min(roots, key=len)            # GitHub wraps everything in one folder
+    names = set(zf.namelist())
+    missing = [f for f in SOURCE_REQUIRED_FILES if prefix + f not in names]
+    if missing:
+        raise _UpdateRejected("the zip is missing " + ", ".join(missing))
+    settings_text = zf.read(prefix + "bman_settings.py").decode("utf-8", "replace")
+    found = _SOURCE_APP_VERSION_RE.search(settings_text)
+    if not found or parse_version(found.group(1)) != parse_version(want_version):
+        raise _UpdateRejected(f"the source code is version {found.group(1) if found else 'unknown'}, "
+                              f"not {want_version}")
+
+    plan = []
+    for info in zf.infolist():
+        if info.is_dir() or not info.filename.startswith(prefix):
+            continue
+        rel = info.filename[len(prefix):]
+        parts = rel.split("/")
+        if (not rel or rel.startswith("/") or "\\" in rel or ":" in parts[0]
+                or any(p in ("", ".", "..") for p in parts)):
+            raise _UpdateRejected(f"the zip has an unsafe path in it ({info.filename})")
+        if parts[0] in SOURCE_UPDATE_KEEP or "__pycache__" in parts:
+            continue
+        if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+            continue                        # symlink: never followed or written
+        plan.append((rel, info))
+    return plan
+
+
+def _install_new_requirements(zf: zipfile.ZipFile, req_name: str, work: Path, status_callback) -> str:
+    """pip-installs the release's requirements if they changed. Returns '' or a reason it failed."""
+    new_text = zf.read(req_name).decode("utf-8", "replace")
+    try:
+        old_text = (RUN_DIR / "requirements.txt").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        old_text = ""
+    added = _requirement_lines(new_text) - _requirement_lines(old_text)
+    if not added:
+        return ""
+    if status_callback:
+        status_callback("Installing new packages for the update...")
+    log_event(f"Source update: new requirements {sorted(added)} - running pip.")
+    req_path = work / "requirements.txt"
+    req_path.write_text(new_text, encoding="utf-8")
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        result = subprocess.run([sys.executable, "-m", "pip", "install", "-r", str(req_path)],
+                                capture_output=True, text=True, timeout=PIP_INSTALL_TIMEOUT, **kwargs)
+    except Exception as exc:
+        return f"pip could not be run ({exc})"
+    if result.returncode == 0:
+        log_event("Source update: packages installed.")
+        return ""
+    output = (result.stderr or "") + (result.stdout or "")
+    log_event("Source update: pip failed:\n" + output[-4000:])
+    if "externally-managed-environment" in output:
+        return ("your Python won't let pip install packages into it (it is managed by the system). "
+                "Run the app from a virtual environment, or install these yourself: "
+                + ", ".join(sorted(added)))
+    return "pip could not install the new packages (" + ", ".join(sorted(added)) + "). Details are in the Logs tab"
+
+
+def install_source_update(manifest: dict, progress_callback=None,
+                          status_callback=None) -> tuple[bool, str]:
+    """Update the .py files to the release in `manifest`. Returns (ok, reason).
+
+    Downloads the release's source zip, checks it is this app at that version,
+    installs any new packages it needs, then writes its files over the old ones.
+    Every file it replaces is copied to update_backup/ first, and if anything
+    goes wrong part way the old files are put back. Downloads, extracted games,
+    settings and keys (core/) are never touched."""
+    ok, why = can_update_from_source()
+    if not ok:
+        return False, why[:1].upper() + why[1:]
+    version = str(manifest.get("version") or "").strip()
+    url = source_update_url(manifest)
+    want_sha = str(manifest.get("source_sha256") or "").strip().lower()
+    work = RUN_DIR / SOURCE_UPDATE_WORK_DIR
+    try:
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return False, f"The app's folder can't be written to ({exc}). Your current version is untouched."
+    part = work / "source.zip"
+    log_event(f"Source update: downloading {url}")
+    try:
+        error = ""
+        for attempt in range(1, UPDATE_DOWNLOAD_ATTEMPTS + 1):
+            try:
+                _download_source_once(url, part, want_sha, progress_callback)
+                error = ""
+                break
+            except _UpdateRejected as exc:
+                error = str(exc)
+                break
+            except Exception as exc:
+                error = str(exc) if isinstance(exc, _UpdateRetry) else \
+                    "the connection failed or was cut off (details are in the Logs tab)"
+                log_event(f"Source update attempt {attempt}/{UPDATE_DOWNLOAD_ATTEMPTS} failed: {exc}")
+                if attempt < UPDATE_DOWNLOAD_ATTEMPTS:
+                    time.sleep(1.5 * attempt)
+        if error:
+            log_event(f"Source update: download failed: {error}")
+            return False, f"The update could not be downloaded - {error}. Your current version is untouched."
+
+        with zipfile.ZipFile(part) as zf:
+            try:
+                plan = _source_update_plan(zf, version)
+            except _UpdateRejected as exc:
+                log_event(f"Source update rejected: {exc}")
+                return False, f"The update was not installed - {exc}. Your current version is untouched."
+
+            req = next((info for rel, info in plan if rel == "requirements.txt"), None)
+            if req is not None:
+                failed = _install_new_requirements(zf, req.filename, work, status_callback)
+                if failed:
+                    return False, (f"The update was not installed - {failed}. "
+                                   f"Your current version is untouched.")
+
+            if status_callback:
+                status_callback("Installing update...")
+            backup = RUN_DIR / SOURCE_UPDATE_BACKUP_DIR
+            shutil.rmtree(backup, ignore_errors=True)       # only the latest update's backup is kept
+            backup = backup / f"version {APP_VERSION}"
+            done: list[tuple[Path, Path | None]] = []
+            try:
+                for rel, info in plan:
+                    dest = RUN_DIR / rel
+                    data = zf.read(info)
+                    saved = None
+                    if dest.exists():
+                        if dest.is_file() and dest.read_bytes() == data:
+                            continue                         # unchanged
+                        saved = backup / rel
+                        saved.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(dest, saved)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = dest.with_name(dest.name + ".bman-new")
+                    tmp.write_bytes(data)
+                    mode = (info.external_attr >> 16) & 0o777
+                    if mode and os.name != "nt":
+                        os.chmod(tmp, mode | 0o600)
+                    _retry_os(lambda t=tmp, d=dest: os.replace(t, d))
+                    done.append((dest, saved))
+            except Exception as exc:
+                log_event(f"Source update: writing files failed ({exc}) - putting the old ones back.")
+                undo_failed = []
+                for dest, saved in reversed(done):
+                    try:
+                        if saved is not None:
+                            shutil.copy2(saved, dest)
+                        else:
+                            dest.unlink(missing_ok=True)
+                    except OSError:
+                        undo_failed.append(str(dest))
+                if undo_failed:
+                    return False, (f"The update failed part way ({exc}) and some files could not be put "
+                                   f"back. Copies of your old files are in {backup}.")
+                return False, f"The update could not be installed ({exc}). Your current version is untouched."
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    log_event(f"Source update: installed version {version} ({len(done)} file(s) changed). "
+              f"Replaced files are saved in {SOURCE_UPDATE_BACKUP_DIR}/.")
+    return True, ""
+
+
+def relaunch_from_source() -> bool:
+    """Start the updated .py app with the same Python this one runs on."""
+    script = RUN_DIR / "BmanDownloader.py"
+    kwargs = {"cwd": str(RUN_DIR), "close_fds": True}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen([sys.executable, str(script)], **kwargs)
+        return True
+    except Exception as exc:
+        log_event(f"Could not restart after the update: {exc}")
+        return False
+
 def clean_pyinstaller_temp() -> None:
     """Delete leftover PyInstaller unpack folders (%TEMP%\\_MEI*), run once at start.
 
@@ -6659,7 +7087,10 @@ def arrange_indie_content(game_extract_dir: Path, archive_name: str) -> bool:
     try:
         target.mkdir(parents=True, exist_ok=True)
         for item in items:
-            shutil.move(str(item), str(target / item.name))
+            if item.is_dir() and item.name.upper() in CONTENT_TYPE_DIRS:
+                _merge_folder_into(item, game_extract_dir / title_id / item.name.upper())
+            else:
+                shutil.move(str(item), str(target / item.name))
     except OSError as exc:
         log_event(f"Indie layout for {archive_name}: could not move the files into "
                   f"{title_id}\\{INDIE_CONTENT_TYPE}: {exc}")
@@ -7571,6 +8002,12 @@ def _handle_post_download(file_path: Path, conversion_mode: str, progress_callba
                 return False
         elif file_path.suffix.lower() == ".iso":
             iso_path = file_path
+
+        if is_archive:
+            try:
+                gather_stray_content_folders(game_extract_dir)
+            except Exception as exc:
+                log_event(f"Stray content folder check failed for {name}: {exc}")
 
         if is_archive and is_indie_entry(entry):
             # Still inside the crash marker: a crash mid-move is cleaned up like a failed extraction.

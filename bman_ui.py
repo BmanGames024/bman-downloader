@@ -40,7 +40,8 @@ from bman_core import (
     UPLOAD_KIND_LABELS, _BULK_STATUS_SLOT, _HOVER_FACTOR, _drain_ui_pending,
     _has_iso, _shade, _write_archive_credentials, accent_fg, accent_hover,
     analyze_upload_target, apply_download_settings, apply_update, bulk_convert_iso,
-    check_for_update, cleanup_update_leftovers, community_can_share, community_entry_stamp,
+    check_for_update, cleanup_update_leftovers,
+    can_update_from_source, install_source_update, relaunch_from_source, community_can_share, community_entry_stamp,
     content_scan_depth,
     contrast_text_for, current_accent, delete_collection,
     download_update, drop_ui_slot, entry_is_content, entry_matches_region,
@@ -7794,8 +7795,10 @@ class ArchiveGUI(ctk.CTk):
         text = f"Version {manifest.get('version')} is available (you have {APP_VERSION})."
         if notes:
             text += f"\n{notes}"
+        source_ok, source_why = (True, "") if IS_FROZEN else can_update_from_source()
         if not IS_FROZEN:
-            text += "\nRunning from source - updates only install into the packaged .exe."
+            text += ("\nRunning from the .py files - press Download & Install to update them."
+                     if source_ok else f"\nRunning from the .py files - {source_why}")
         self.update_status_lbl.configure(text=text, text_color="green")
         self.update_banner_btn.grid()
         if IS_FROZEN:
@@ -7803,6 +7806,9 @@ class ArchiveGUI(ctk.CTk):
             if not manual:
                 # Found at startup: install it straight away, no click needed.
                 self._install_update(auto=True)
+        elif source_ok:
+            # From source the update only installs when the button is pressed.
+            self.install_update_btn.pack(side="left", padx=(10, 0))
 
     def check_update_action(self):
         self._start_update_check(manual=True)
@@ -7861,6 +7867,11 @@ class ArchiveGUI(ctk.CTk):
 
             ok = False
             try:
+                if not IS_FROZEN:
+                    ok, error = install_source_update(manifest, progress_callback=prog,
+                                                      status_callback=lambda t: show(t, t))
+                    post_ui(lambda o=ok, e=error: self._on_update_installed(o, e))
+                    return
                 new_exe, error = download_update(manifest, progress_callback=prog)
                 if new_exe is not None:
                     show("Installing update...", "Installing update...")
@@ -7907,7 +7918,7 @@ class ArchiveGUI(ctk.CTk):
             self.open_update_settings()
             return
         self.update_banner_btn.grid_remove()
-        if relaunch_app():
+        if relaunch_app() if IS_FROZEN else relaunch_from_source():
             self.update_status_lbl.configure(text="Update installed - restarting...",
                                              text_color="green")
             self.after(400, self.destroy)
