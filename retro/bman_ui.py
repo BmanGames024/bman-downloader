@@ -15,6 +15,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 import webbrowser
+import weakref
 from collections import deque
 from pathlib import Path
 from urllib.parse import quote
@@ -492,10 +493,81 @@ class ApiKeysRequiredDialog(ctk.CTkToplevel):
 
 
 
+# ---------------------------------------------------------------------------
+# Touchpad (two-finger) scrolling
+#
+# From Tk 9 on (which Python 3.14 ships), two-finger scrolling on a Windows or
+# macOS touchpad no longer arrives as <MouseWheel>. It arrives as a separate
+# <TouchpadScroll> event, which Tk's own widgets handle but CustomTkinter and
+# our own lists did not, so the touchpad did nothing here while a real mouse
+# wheel still worked. The helpers below pick that event up. On Tk 8.6 the
+# event does not exist, binding it fails quietly and nothing changes.
+# ---------------------------------------------------------------------------
+
+def touchpad_deltas(event) -> tuple[int, int]:
+    """Unpack a <TouchpadScroll> event into (dx, dy).
+
+    Tk packs both deltas into %D as signed 16-bit values: dx in the high half,
+    dy in the low half. Positive dy means "towards the top", as with MouseWheel.
+    """
+    try:
+        packed = int(event.delta)
+    except (TypeError, ValueError):
+        return 0, 0
+
+    def signed16(value: int) -> int:
+        value &= 0xFFFF
+        return value - 0x10000 if value & 0x8000 else value
+
+    return signed16(packed >> 16), signed16(packed)
+
+
+def bind_touchpad(widget, handler) -> bool:
+    """Bind <TouchpadScroll> on one widget. Returns False where Tk lacks it."""
+    try:
+        widget.bind("<TouchpadScroll>", handler, add="+")
+        return True
+    except Exception:
+        return False
+
+
+# Scrollable frames that want touchpad scrolling. One shared handler on the
+# root sends each event to the innermost frame under the pointer; a handler
+# per frame would be left behind, broken, when a dialog's frame is destroyed.
+_touchpad_frames = weakref.WeakSet()
+_touchpad_hooked = weakref.WeakSet()
+
+
+def _dispatch_touchpad(event):
+    widget = event.widget
+    if isinstance(widget, str):
+        return None
+    while widget is not None:
+        for frame in list(_touchpad_frames):
+            if widget is frame:
+                return frame.scroll_touchpad(event)
+        widget = getattr(widget, "master", None)
+    return None
+
+
+def register_touchpad_frame(frame) -> None:
+    try:
+        root = frame._root()
+        if root not in _touchpad_hooked:
+            root.bind_all("<TouchpadScroll>", _dispatch_touchpad, add="+")
+            _touchpad_hooked.add(root)
+        _touchpad_frames.add(frame)
+    except Exception:
+        pass   # Tk 8.6: no such event, the mouse-wheel path covers touchpads
+
+
 class VirtualResultsList(ctk.CTkFrame):
 
     ROW_HEIGHT = 30
     WHEEL_ROWS = 3
+    # A wheel notch is 120 units and moves WHEEL_ROWS rows. Touchpads send many
+    # small deltas instead, which are added up until they make a whole row.
+    WHEEL_UNITS_PER_ROW = 120 // WHEEL_ROWS
 
     def __init__(self, master, on_selection_change=None, on_activate=None,
                  label_text: str = "Search Results", **kwargs):
@@ -514,6 +586,7 @@ class VirtualResultsList(ctk.CTkFrame):
         self._rows: list = []
         self._hover_row = None
         self._empty_showing = False
+        self._wheel_rest = 0.0
 
         self.grid_rowconfigure(2, weight=1)
         self.grid_columnconfigure(0, weight=1)
@@ -745,13 +818,35 @@ class VirtualResultsList(ctk.CTkFrame):
         widget.bind("<MouseWheel>", self._on_wheel)
         widget.bind("<Button-4>", lambda e: self._set_offset(self._offset - self.WHEEL_ROWS))
         widget.bind("<Button-5>", lambda e: self._set_offset(self._offset + self.WHEEL_ROWS))
+        bind_touchpad(widget, self._on_touchpad)
 
     def _on_wheel(self, event):
         delta = getattr(event, "delta", 0)
         if not delta:
             return "break"
-        steps = -int(delta / 120) if abs(delta) >= 120 else (-1 if delta > 0 else 1)
-        return self._set_offset(self._offset + steps * self.WHEEL_ROWS)
+        if sys.platform == "darwin":
+            # Tk 8.6 on macOS reports small whole numbers per wheel click.
+            steps = -1 if delta > 0 else 1
+            return self._set_offset(self._offset + steps * self.WHEEL_ROWS)
+        # Windows/Linux: 120 per notch, or smaller pieces from a touchpad on Tk 8.6.
+        return self._scroll_units(delta)
+
+    def _on_touchpad(self, event):
+        _dx, dy = touchpad_deltas(event)
+        if dy:
+            self._scroll_units(dy)
+        return "break"
+
+    def _scroll_units(self, delta) -> str:
+        """Scroll by a wheel delta (positive = up), keeping any part-row left over."""
+        if (delta > 0) != (self._wheel_rest > 0):
+            self._wheel_rest = 0.0          # direction changed: drop the leftover
+        self._wheel_rest += delta
+        rows = int(self._wheel_rest / self.WHEEL_UNITS_PER_ROW)
+        if rows:
+            self._wheel_rest -= rows * self.WHEEL_UNITS_PER_ROW
+            self._set_offset(self._offset - rows)
+        return "break"
 
 
     def _on_row_enter(self, row) -> None:
@@ -845,8 +940,49 @@ class ScrollFrame(ctk.CTkScrollableFrame):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._paint_after = None
+        self._touch_rest = 0.0
         if _redraw_window is not None and self._orientation == "vertical":
             self._parent_canvas.configure(yscrollcommand=self._on_scrolled)
+        register_touchpad_frame(self)
+
+    # Pixels moved per touchpad delta unit. Windows reports wheel units
+    # (120 = one notch), macOS reports pixels.
+    _TOUCH_PIXELS = 1.0 if sys.platform == "darwin" else 0.5
+
+    def scroll_touchpad(self, event):
+        """Scroll for a <TouchpadScroll> event (see _dispatch_touchpad)."""
+        dx, dy = touchpad_deltas(event)
+        vertical = self._orientation == "vertical"
+        delta = dy if vertical else (dx or dy)
+        if not delta:
+            return "break"
+        canvas = self._parent_canvas
+        try:
+            view = canvas.yview() if vertical else canvas.xview()
+            if view[0] <= 0.0 and view[1] >= 1.0:
+                return "break"              # everything fits, nothing to scroll
+            region = [float(v) for v in str(canvas.cget("scrollregion")).split()]
+            if len(region) != 4:
+                return "break"
+            size = (region[3] - region[1]) if vertical else (region[2] - region[0])
+            if size <= 0:
+                return "break"
+            if (delta > 0) != (self._touch_rest > 0):
+                self._touch_rest = 0.0
+            self._touch_rest += delta * self._TOUCH_PIXELS
+            pixels = int(self._touch_rest)
+            if not pixels:
+                return "break"
+            self._touch_rest -= pixels
+            span = view[1] - view[0]
+            first = max(0.0, min(1.0 - span, view[0] - pixels / size))
+            if vertical:
+                canvas.yview_moveto(first)
+            else:
+                canvas.xview_moveto(first)
+        except Exception:
+            pass
+        return "break"
 
     def _on_scrolled(self, first, last):
         self._scrollbar.set(first, last)
