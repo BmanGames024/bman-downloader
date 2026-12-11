@@ -1,5 +1,5 @@
 {
   "version": "1.91",
   "url": "https://github.com/BmanGames024/bman-downloader/releases/download/v1.91/BmanDownloader.exe",
-  "notes": "Added auto moving of specific titleid folders and auto updating to the raw py files and fixed laptop scrolling"
+  "notes": "Bug Fixes"
 }
