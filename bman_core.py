@@ -4820,14 +4820,40 @@ def search_tokens(term: str) -> list[str]:
     return search_fold(term).split()
 
 
-def search_text_matches(tokens: list[str], text: str) -> bool:
-    """True if every word appears in the text, or in the text with its spaces
-    removed (so "spiderman" matches "Spider-Man" and "spider man" matches "Spiderman")."""
-    folded = search_fold(text)
+# Roman numerals count as numbers in search: "elder scrolls 3" finds "Elder Scrolls
+# III" and "final fantasy xiii" finds "Final Fantasy 13". Only whole words change.
+# A lone "i" or "x" is left alone ("Mega Man X", "SBK X" aren't 10).
+_SEARCH_ROMAN = {"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7",
+                 "viii": "8", "ix": "9", "xi": "11", "xii": "12", "xiii": "13", "xiv": "14",
+                 "xv": "15", "xvi": "16", "xvii": "17", "xviii": "18", "xix": "19", "xx": "20"}
+
+
+def _search_roman_uncached(folded: str) -> str:
+    return " ".join(_SEARCH_ROMAN.get(word, word) for word in folded.split())
+
+
+_search_roman = functools.lru_cache(maxsize=200_000)(_search_roman_uncached)
+
+
+def _search_words_match(tokens: list[str], folded: str) -> bool:
     if all(t in folded for t in tokens):
         return True
     squashed = folded.replace(" ", "")
     return all(t in folded or t in squashed for t in tokens)
+
+
+def search_text_matches(tokens: list[str], text: str) -> bool:
+    """True if every word appears in the text, or in the text with its spaces
+    removed (so "spiderman" matches "Spider-Man" and "spider man" matches "Spiderman").
+    Roman numerals and numbers match each other ("3" finds "III" and "iii" finds "3")."""
+    folded = search_fold(text)
+    if _search_words_match(tokens, folded):
+        return True
+    roman_tokens = [_SEARCH_ROMAN.get(t, t) for t in tokens]
+    roman_folded = _search_roman(folded)
+    if roman_tokens == tokens and roman_folded == folded:
+        return False
+    return _search_words_match(roman_tokens, roman_folded)
 
 
 # ---------------------------------------------------------------------------
