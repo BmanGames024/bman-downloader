@@ -23,7 +23,7 @@ from urllib.parse import quote
 from .bman_core import (
     normalize_search_text,
     sources_editable,
-    ACCENT_PRESETS, ALL_CONSOLES_LABEL, APP_VERSION, APP_WINDOW, ARCHIVE_S3_KEYS_URL,
+    ACCENT_PRESETS, ALL_CONSOLES_LABEL, APP_VERSION, APP_WINDOW, ARCHIVE_S3_KEYS_URL, LOG_VIEW_MAX_LINES,
     COLLECTION_EXPORT_EXT, COMMUNITY_CACHE_TTL_SECONDS, EMBEDDED_IN_MAIN_APP, CONSOLE_KEYS, CONSOLE_NAMES,
     CONSOLE_SETTING_KEY, CommunityEntry, DEFAULT_ACCENT, DELETE_AFTER_EXTRACT_KEY,
     DOWNLOAD_DIR, DOWNLOAD_SETTINGS, DownloadSetting, Downloader, EXTRACT_DIR, Files,
@@ -56,6 +56,23 @@ from .bman_core import (
 
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageTk
+
+
+def append_to_log_view(textbox, text: str, max_lines: int = LOG_VIEW_MAX_LINES) -> None:
+    """Add text to the Logs tab, keeping only the last max_lines lines (the log file
+    keeps everything), and only follow the end if it was already scrolled there."""
+    try:
+        at_end = textbox.yview()[1] >= 0.999
+        textbox.configure(state="normal")
+        textbox.insert("end", text)
+        lines = int(textbox.index("end-1c").split(".")[0])
+        if lines > max_lines:
+            textbox.delete("1.0", f"{lines - max_lines + 1}.0")
+        if at_end:
+            textbox.see("end")
+        textbox.configure(state="disabled")
+    except Exception:
+        pass
 
 
 def fit_dialog_to_content(dialog) -> None:
@@ -1760,13 +1777,7 @@ class ArchiveGUI(ctk.CTk):
             pass
 
         if chunks:
-            try:
-                self.log_textbox.configure(state="normal")
-                self.log_textbox.insert("end", "".join(chunks))
-                self.log_textbox.see("end")
-                self.log_textbox.configure(state="disabled")
-            except Exception:
-                pass
+            append_to_log_view(self.log_textbox, "".join(chunks))
 
         self.after(150, self._drain_log_queue)
 

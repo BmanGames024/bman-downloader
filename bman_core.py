@@ -55,7 +55,7 @@ except Exception as _fatx_exc:
 # onefile build, __file__ and sys.executable point into the temporary unpack
 # folder, while sys.argv[0] is the actual BmanDownloader.exe the user ran.
 from bman_settings import (  # noqa: F401  - settings for the coder, see bman_settings.py
-    APP_VERSION, UPDATE_MANIFEST_URL, MIN_UPDATE_BYTES, UPDATE_DOWNLOAD_ATTEMPTS,
+    APP_VERSION, CHANGELOG, LOG_VIEW_MAX_LINES, UPDATE_MANIFEST_URL, MIN_UPDATE_BYTES, UPDATE_DOWNLOAD_ATTEMPTS,
     SOURCE_UPDATE_REPO, MIN_SOURCE_UPDATE_BYTES,
     ARCHIVE_SOURCES, CONTENT_SOURCES, OG_XBOX_SOURCES, INDIE_SOURCE, INDIE_TITLE_ID,
     INDIE_CONTENT_TYPE, WALLPAPER_SOURCE, EXCLUDED_EXTENSIONS, ARCHIVE_BASE_URL,
@@ -67,6 +67,8 @@ from bman_settings import (  # noqa: F401  - settings for the coder, see bman_se
     DEFAULT_FTP_TIMEOUT, DEFAULT_FTP_PARALLEL, MAX_FTP_PARALLEL, FTP_BLOCK_SIZE,
     FTP_SOCKET_BUFFER, FTP_PASSIVE_CONNECT_TIMEOUT, FTP_FALLBACK_DRIVE,
     FORCE_TITLE_ID_TO_CONTENT, FORCED_CONTENT_SUBPATH, CONTENT_SCAN_DEPTH, DEFAULT_HDD_PARALLEL,
+    FORCE_INSTALL_DISC_EXTRACT, INSTALL_DISC_FILES, FORCE_DLC_DISC_EXTRACT, DLC_DISC_FILES,
+    FORCE_MULTI_DISC_GOD, MULTI_DISC_GOD_FILES,
     MAX_HDD_PARALLEL, HDD_BLOCK_SIZE, HDD_POLL_MS, HDD_MAX_NAME, HDD_RENAME_AT, NORMAL_MAX_NAME,
     HDD_COMMON_PATHS, HDD_COMMON_PATHS_NORMAL, COVER_REPO, COVER_REPO_BRANCH,
     COVER_REPO_OG_FOLDER, COVER_REPO_360_FOLDER, COVER_REPO_INDEX_TTL_SECONDS,
@@ -169,6 +171,67 @@ DOWNLOAD_SETTINGS = (
 
 def is_content_source(identifier: str | None) -> bool:
     return bool(identifier) and identifier in CONTENT_SOURCES
+
+_DISC_FILE_SUFFIXES = (".zip", ".rar", ".7z", ".iso")
+
+
+def _disc_key(name) -> str:
+    """'Grand Theft Auto 5 [RF][DVD1].zip', a path to it, or its folder in extracted -> one key."""
+    base = Path(str(name or "").replace("\\", "/")).name.strip().lower()
+    for suffix in _DISC_FILE_SUFFIXES:
+        if base.endswith(suffix):
+            return base[:-len(suffix)].strip()
+    return base
+
+
+def _disc_keys(names, enabled: bool) -> frozenset:
+    return frozenset(_disc_key(n) for n in names if str(n).strip()) if enabled else frozenset()
+
+
+# Install discs (and, when switched on, DLC discs) from bman_settings.py: always
+# extracted to their title ID folder and uploaded to Content\0000000000000000\,
+# never converted to GOD / XEX. See is_install_disc_name().
+_INSTALL_DISC_KEYS = (_disc_keys(INSTALL_DISC_FILES, FORCE_INSTALL_DISC_EXTRACT)
+                      | _disc_keys(DLC_DISC_FILES, FORCE_DLC_DISC_EXTRACT))
+
+
+def is_install_disc_name(name) -> bool:
+    """True for a file (any extension) or folder in extracted that is a forced install disc."""
+    return bool(_INSTALL_DISC_KEYS) and _disc_key(name) in _INSTALL_DISC_KEYS
+
+
+# Every DLC disc name, whether or not FORCE_DLC_DISC_EXTRACT is on.
+_ALL_DLC_DISC_KEYS = _disc_keys(DLC_DISC_FILES, True)
+
+
+def is_dlc_disc_name(name) -> bool:
+    """True for a file or folder in DLC_DISC_FILES (the switch doesn't matter)."""
+    return _disc_key(name) in _ALL_DLC_DISC_KEYS
+
+
+# Multi-disc play discs from bman_settings.py: always converted to GOD. A name that is
+# also an install or DLC disc (whether or not that list is switched on) never counts.
+_MULTI_DISC_GOD_KEYS = (_disc_keys(MULTI_DISC_GOD_FILES, FORCE_MULTI_DISC_GOD)
+                        - _disc_keys(INSTALL_DISC_FILES, True) - _disc_keys(DLC_DISC_FILES, True))
+
+
+def is_multi_disc_play_name(name) -> bool:
+    """True for one disc of a multi-disc game in MULTI_DISC_GOD_FILES (forced to GOD)."""
+    return bool(_MULTI_DISC_GOD_KEYS) and _disc_key(name) in _MULTI_DISC_GOD_KEYS
+
+
+def conversion_mode_for(entry, mode: str) -> str:
+    """The conversion a queued item really gets: "1" XEX, "2" GOD, "3" no conversion.
+
+    Install discs never convert, sources without ISOs never convert, and multi-disc play
+    discs always become GOD, whatever was picked (see bman_settings.py)."""
+    name = getattr(entry, "name", entry)
+    if is_install_disc_name(name) or not bool(getattr(entry, "allow_iso_conversion", True)):
+        return "3"
+    if is_multi_disc_play_name(name):
+        return "2"
+    return mode
+
 
 def entry_is_content(entry) -> bool:
     if entry is None:
@@ -380,10 +443,24 @@ def _installed(module_name: str, pip_name: str | None = None):
             # would just launch another copy. The module must be bundled.
             raise
         pip_name = pip_name or module_name
+        # A package pip can't install here (no build for this system, or a Python
+        # that won't let pip install) used to be tried again on every start, which
+        # slowed startup each time. After a failure it waits a day before trying again.
+        marker = CORE_DIR / f".pip_failed_{re.sub(r'[^A-Za-z0-9_.-]', '_', pip_name)}"
         try:
-            subprocess.check_call([sys.executable, "-m", "pip", "install", pip_name], creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-        except Exception:
-            pass
+            recently_failed = time.time() - marker.stat().st_mtime < 24 * 60 * 60
+        except OSError:
+            recently_failed = False
+        if not recently_failed:
+            try:
+                subprocess.check_call([sys.executable, "-m", "pip", "install", pip_name], creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                marker.unlink(missing_ok=True)
+            except Exception:
+                try:
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    marker.touch()
+                except OSError:
+                    pass
         return importlib.import_module(module_name)
 
 _installed("customtkinter", pip_name="customtkinter")
@@ -1478,6 +1555,14 @@ class Files:
     allow_iso_conversion: bool = True
     content_source: bool = False
 
+    def __post_init__(self):
+        # Install discs are title ID content, never a game to convert. Set here so every
+        # list, collection and saved copy of the entry gets it, and the GOD / XEX choice
+        # is never offered for one.
+        if is_install_disc_name(self.name):
+            object.__setattr__(self, "allow_iso_conversion", False)
+            object.__setattr__(self, "content_source", True)
+
 def format_size(size: int | None) -> str:
     if size is None:
         return "unknown size"
@@ -1576,20 +1661,56 @@ def verify_archive_s3_keys(access: str, secret: str) -> tuple[str, str, str]:
         return KEYS_UNREACHABLE, "", f"archive.org is busy or down right now (HTTP {status}). Try again shortly."
     return KEYS_UNREACHABLE, "", f"Unexpected answer from archive.org (HTTP {status}). Try again."
 
-def load_settings() -> dict:
+# Settings are read and saved from several threads (the window, uploads, update
+# checks). The lock keeps one save from interleaving with another, and every save
+# goes to a temporary file that then replaces the real one, so a crash or power cut
+# mid-save can never leave a half-written app_settings.json (which would read back
+# as empty and lose the FTP / HDD setup, colours and download settings).
+_SETTINGS_LOCK = threading.RLock()
+
+
+def write_json_atomic(path: Path, data, indent: int | None = 2) -> None:
+    """Write JSON to `path` so it is either the old file or the new one, never half of each."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        data = json.loads((CORE_DIR / SETTINGS_FILE).read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return data
-    except Exception:
-        pass
-    return {}
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=indent))
+            handle.flush()
+            os.fsync(handle.fileno())
+        _retry_os(lambda: os.replace(tmp, path), tries=8, delay=0.1)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def load_settings() -> dict:
+    with _SETTINGS_LOCK:
+        try:
+            data = json.loads((CORE_DIR / SETTINGS_FILE).read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+        return {}
 
 def save_settings(data: dict) -> None:
-    try:
-        (CORE_DIR / SETTINGS_FILE).write_text(json.dumps(data, indent=2), encoding="utf-8")
-    except Exception as exc:
-        print(f"Could not save settings: {exc}")
+    with _SETTINGS_LOCK:
+        try:
+            write_json_atomic(CORE_DIR / SETTINGS_FILE, data)
+        except Exception as exc:
+            print(f"Could not save settings: {exc}")
+
+
+def update_settings(**values) -> None:
+    """Change just these keys in app_settings.json, keeping everything else."""
+    with _SETTINGS_LOCK:
+        data = load_settings()
+        data.update(values)
+        save_settings(data)
 
 
 DELETE_AFTER_UPLOAD_KEY = "delete_after_upload"   # settings.json: delete local copies once uploaded
@@ -1669,14 +1790,22 @@ class CollectionGame:
 
     @classmethod
     def from_entry(cls, entry) -> "CollectionGame":
+        allow_iso = bool(getattr(entry, "allow_iso_conversion", True))
+        content = bool(getattr(entry, "content_source", False))
+        ident = getattr(entry, "archive_identifier", None)
+        if is_install_disc_name(entry.name):
+            # Save what its source says, not the install-disc override: that is applied
+            # again whenever the game is loaded, and is gone if the setting is turned off.
+            allow_iso = bool(ARCHIVE_SOURCES.get(ident, True))
+            content = is_content_source(ident)
         return cls(
             name=entry.name,
-            archive_identifier=getattr(entry, "archive_identifier", None),
+            archive_identifier=ident,
             size=getattr(entry, "size", None),
             date=getattr(entry, "date", None),
             source_type=getattr(entry, "source_type", "archive"),
-            allow_iso_conversion=bool(getattr(entry, "allow_iso_conversion", True)),
-            content_source=bool(getattr(entry, "content_source", False)),
+            allow_iso_conversion=allow_iso,
+            content_source=content,
         )
 
     def to_files(self) -> Files:
@@ -2712,9 +2841,7 @@ def load_ftp_config() -> FtpConfig:
     )
 
 def save_ftp_config(cfg: FtpConfig) -> None:
-    data = load_settings()
-    data[FTP_SETTINGS_KEY] = asdict(cfg)
-    save_settings(data)
+    update_settings(**{FTP_SETTINGS_KEY: asdict(cfg)})
 
 def ftp_normalize_path(path: str) -> str:
     text = (path or "/").replace("\\", "/").strip()
@@ -3391,8 +3518,17 @@ STRAY_CONTENT_TYPE_DIRS = ("000B0000", "00000002")
 STFS_TITLE_ID_OFFSET = 0x360
 
 
+# Where a DLC disc's installer keeps its packages on the disc
+# (Content\0000000000000000\FFED2000\FFFFFFFF\...): not a game, so never uploaded as one.
+# unpack_disc_installer_content() moves the packages into their games' own folders.
+INSTALLER_CONTENT_IDS = frozenset({"FFED2000"})
+
+
 def _looks_like_content_dir(path: Path) -> bool:
-    return bool(TITLE_ID_DIR_RE.match(path.name)) and path.name.upper() not in CONTENT_TYPE_DIRS
+    name = path.name.upper()
+    return (bool(TITLE_ID_DIR_RE.match(path.name)) and name not in CONTENT_TYPE_DIRS
+            and name not in INSTALLER_CONTENT_IDS
+            and path.parent.name.upper() not in INSTALLER_CONTENT_IDS)   # FFED2000\FFFFFFFF
 
 
 def stfs_title_id(path: Path) -> str:
@@ -3406,6 +3542,82 @@ def stfs_title_id(path: Path) -> str:
         return ""
     value = int.from_bytes(head[STFS_TITLE_ID_OFFSET:STFS_TITLE_ID_OFFSET + 4], "big")
     return f"{value:08X}" if value else ""
+
+
+STFS_CONTENT_TYPE_OFFSET = 0x344
+
+
+def stfs_content_info(path: Path) -> tuple[str, int] | None:
+    """(title ID, content type) from an Xbox 360 package's header, e.g. ('545407E7', 2) for
+    DLC, or None if the file is not a package."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(STFS_TITLE_ID_OFFSET + 4)
+    except OSError:
+        return None
+    if len(head) < STFS_TITLE_ID_OFFSET + 4 or head[:4] not in STFS_MAGICS:
+        return None
+    content_type = int.from_bytes(head[STFS_CONTENT_TYPE_OFFSET:STFS_CONTENT_TYPE_OFFSET + 4], "big")
+    title_id = int.from_bytes(head[STFS_TITLE_ID_OFFSET:STFS_TITLE_ID_OFFSET + 4], "big")
+    if not title_id or not content_type:
+        return None
+    return f"{title_id:08X}", content_type
+
+
+def unpack_disc_installer_content(root: Path, game: str = "") -> tuple[bool, int]:
+    """Do what a DLC disc's installer does on the console: move each package it keeps under
+    Content\\0000000000000000\\FFED2000\\ into its game's folder,
+    Content\\0000000000000000\\<title ID>\\<content type>\\, read from the package's header.
+
+    Every file is checked before anything moves; if one is not a package, nothing is moved.
+    Returns (ok, packages moved). (True, 0) when there is no installer folder at all."""
+    game = game or root.name
+    try:
+        installer_dirs = [d for d in root.rglob("*")
+                          if d.is_dir() and d.name.upper() in INSTALLER_CONTENT_IDS]
+    except OSError as exc:
+        log_event(f"DLC disc {game}: could not look through {root}: {exc}")
+        return False, 0
+    if not installer_dirs:
+        return True, 0
+
+    plan: list[tuple[Path, Path]] = []
+    not_packages: list[Path] = []
+    for installer in installer_dirs:
+        for path in sorted(installer.rglob("*")):
+            if not path.is_file():
+                continue
+            info = stfs_content_info(path)
+            if info is None:
+                not_packages.append(path)
+                continue
+            title_id, content_type = info
+            plan.append((path, installer.parent / title_id / f"{content_type:08X}" / path.name))
+    if not_packages:
+        log_event(f"DLC disc {game}: {len(not_packages)} file(s) in the installer folder are not "
+                  f"Xbox 360 packages, so nothing was moved: "
+                  + ", ".join(p.name for p in not_packages[:5]))
+        return False, 0
+    if not plan:
+        log_event(f"DLC disc {game}: the installer folder is empty - nothing to install.")
+        return False, 0
+
+    for source, target in plan:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and target.is_file() and target.stat().st_size == source.stat().st_size:
+            source.unlink()                         # already in place from an earlier run
+        else:
+            _retry_os(lambda s=source, t=target: os.replace(s, t))
+    for installer in installer_dirs:
+        shutil.rmtree(installer, ignore_errors=True)
+
+    placed: dict[str, int] = {}
+    for _source, target in plan:
+        key = f"{target.parent.parent.name}\\{target.parent.name}"
+        placed[key] = placed.get(key, 0) + 1
+    log_event(f"DLC disc {game}: installed {len(plan)} package(s) the way the disc's installer "
+              f"would - " + ", ".join(f"{n} in {k}" for k, n in sorted(placed.items())))
+    return True, len(plan)
 
 
 def _packages_title_id(folder: Path, limit: int = 200) -> str:
@@ -3555,6 +3767,24 @@ def analyze_upload_target(game_dir: Path, content_hint: bool = False) -> tuple[s
     except Exception:
         return "missing", None, ""
 
+    if is_install_disc_name(game_dir.name):
+        # Only ever its title ID folder; an ISO still here gets extracted at upload time.
+        content_root, content_dirs = find_content_upload_roots(
+            game_dir, max_depth=CONTENT_SCAN_DEPTH_HINTED)
+        if content_root is not None and content_dirs:
+            return "content", content_root, ""
+        try:
+            isos = [p for p in game_dir.rglob("*.iso") if "GOD_Output" not in p.parts and p.is_file()]
+            installer = any(d.is_dir() and d.name.upper() in INSTALLER_CONTENT_IDS
+                            for d in game_dir.rglob("*"))
+        except Exception:
+            isos, installer = [], False
+        if isos:
+            return "needs_install_extract", isos[0], ""
+        if installer:                       # already extracted, DLC packages not moved yet
+            return "needs_install_extract", None, ""
+        return "empty", None, ""
+
     god_dir = game_dir / "GOD_Output"
     try:
         if god_dir.exists() and any(god_dir.iterdir()):
@@ -3615,6 +3845,7 @@ def analyze_upload_target(game_dir: Path, content_hint: bool = False) -> tuple[s
 UPLOAD_KIND_LABELS = {
     "god": "GOD format",
     "content": "title ID content",
+    "needs_install_extract": "install disc (title ID content)",
     "xiso": "extracted XISO",
     "files": "extracted files",
 }
@@ -3667,8 +3898,13 @@ def upload_game_via_ftp(cfg: FtpConfig, game_dir: Path, remote_dir: str,
         gather_stray_content_folders(game_dir)
     except Exception as exc:
         log_event(f"Stray content folder check failed for {game_dir.name}: {exc}")
-    content_hint = entry_is_content(entry)
+    content_hint = entry_is_content(entry) or is_install_disc_name(game_dir.name)
     kind, path, remote_subfolder = analyze_upload_target(game_dir, content_hint=content_hint)
+    if kind == "needs_install_extract":
+        if not process_install_disc(game_dir, path, None, game_dir.name):
+            return False, (f"{game_dir.name} is an install disc but no title ID folder could be "
+                           f"extracted from it (details in the Logs tab).")
+        kind, path, remote_subfolder = analyze_upload_target(game_dir, content_hint=True)
 
     rename_to = (rename_to or "").strip()
     if rename_to:
@@ -3954,9 +4190,7 @@ def load_hdd_config() -> HddConfig:
 
 
 def save_hdd_config(cfg: HddConfig) -> None:
-    data = load_settings()
-    data[HDD_SETTINGS_KEY] = asdict(cfg)
-    save_settings(data)
+    update_settings(**{HDD_SETTINGS_KEY: asdict(cfg)})
 
 
 def hdd_available() -> bool:
@@ -4492,8 +4726,13 @@ def upload_game_to_hdd(cfg: HddConfig, game_dir: Path, remote_dir: str,
         gather_stray_content_folders(game_dir)
     except Exception as exc:
         log_event(f"Stray content folder check failed for {game_dir.name}: {exc}")
-    content_hint = entry_is_content(entry)
+    content_hint = entry_is_content(entry) or is_install_disc_name(game_dir.name)
     kind, path, remote_subfolder = analyze_upload_target(game_dir, content_hint=content_hint)
+    if kind == "needs_install_extract":
+        if not process_install_disc(game_dir, path, None, game_dir.name):
+            return False, (f"{game_dir.name} is an install disc but no title ID folder could be "
+                           f"extracted from it (details in the Logs tab).")
+        kind, path, remote_subfolder = analyze_upload_target(game_dir, content_hint=True)
 
     rename_to = (rename_to or "").strip()
     if rename_to:
@@ -6090,9 +6329,7 @@ def load_accent() -> str:
     return normalize_hex(load_settings().get(ACCENT_SETTING_KEY)) or DEFAULT_ACCENT
 
 def save_accent(accent: str) -> None:
-    data = load_settings()
-    data[ACCENT_SETTING_KEY] = accent
-    save_settings(data)
+    update_settings(**{ACCENT_SETTING_KEY: accent})
 
 try:
     set_accent(load_accent())
@@ -6122,7 +6359,8 @@ def apply_download_settings(downloader) -> None:
         setattr(downloader, spec.attr, applied if spec.decimals else int(applied))
 
 def _write_archive_credentials(creds: dict) -> None:
-    (CORE_DIR / CREDS_FILE).write_text(json.dumps(creds, indent=2), encoding="utf-8")
+    # Atomic: a half-written file would read back as "no keys" and lock the app.
+    write_json_atomic(CORE_DIR / CREDS_FILE, creds)
 
 def save_archive_credentials(user_val: str, sig_val: str) -> None:
     existing = grab_archive_credentials()
@@ -6421,6 +6659,91 @@ def cleanup_update_leftovers(tries: int = 20, delay: float = 1.0) -> None:
         time.sleep(delay)
     log_event("Could not remove the previous version yet (" + ", ".join(p.name for p in parked)
               + ") - it will be removed on a later start.")
+
+
+# ---------------------------------------------------------------------------
+# "What's New" popup: shown once, the first time the app opens after an update.
+# Works the same for the exe and the .py files, and for updates installed by hand
+# (a new exe dropped in, or new .py files copied over), because it only compares
+# the version that last ran with the one running now.
+# ---------------------------------------------------------------------------
+
+LAST_RUN_VERSION_KEY = "last_run_version"      # app_settings.json: version that last opened
+UPDATE_NOTES_KEY = "update_notes"              # app_settings.json: version.json notes of the installed update
+
+
+def _is_existing_install() -> bool:
+    """True if this copy of the app has been used before (not a brand-new download).
+
+    Versions before the popup existed never saved last_run_version, so an update
+    from one of those is told apart from a fresh install by the files they left."""
+    return any((CORE_DIR / name).exists() for name in (SETTINGS_FILE, CREDS_FILE, INDEX_CACHE_FILE))
+
+
+def remember_update_notes(manifest: dict | None) -> None:
+    """Keep version.json's notes for the update just installed, in case CHANGELOG has no entry for it."""
+    if not manifest:
+        return
+    version = str(manifest.get("version") or "").strip()
+    notes = str(manifest.get("notes") or "").strip()
+    if version and notes:
+        update_settings(**{UPDATE_NOTES_KEY: {"version": version, "notes": notes}})
+
+
+def whats_new() -> list[tuple[str, list[str]]]:
+    """[(version, [change, ...]), ...] newest first, if this is the first start after an
+    update; [] otherwise (already shown, fresh install, or a downgrade).
+
+    Only reads. Call mark_whats_new_seen() once the popup is actually on screen, so an
+    update that restarts the app before it shows doesn't lose it."""
+    settings = load_settings()
+    previous = str(settings.get(LAST_RUN_VERSION_KEY) or "").strip()
+    current = parse_version(APP_VERSION)
+    if previous:
+        if parse_version(previous) >= current:
+            return []
+        since = parse_version(previous)
+    elif _is_existing_install():
+        since = None            # updated from a version that didn't track this: show just this one
+    else:
+        return []               # brand-new install: nothing "changed"
+
+    found = []
+    for version, changes in (CHANGELOG or {}).items():
+        v = parse_version(version)
+        if v > current:
+            continue            # notes written ahead for a release that isn't out yet
+        if (since is None and v != current) or (since is not None and v <= since):
+            continue
+        items = [changes] if isinstance(changes, str) else list(changes or ())
+        items = [str(item).strip() for item in items if str(item).strip()]
+        if items:
+            found.append((version, items))
+    found.sort(key=lambda pair: parse_version(pair[0]), reverse=True)
+
+    if not found or parse_version(found[0][0]) != current:
+        # No CHANGELOG entry for this exact version: use version.json's notes if
+        # they were saved when this update was installed.
+        saved = settings.get(UPDATE_NOTES_KEY)
+        if isinstance(saved, dict) and parse_version(saved.get("version", "")) == current:
+            notes = [line.strip(" -*•\t") for line in str(saved.get("notes", "")).splitlines()]
+            notes = [line for line in notes if line]
+            if notes:
+                found.insert(0, (APP_VERSION, notes))
+        if not found:
+            found = [(APP_VERSION, ["Bug fixes and improvements."])]
+    return found
+
+
+def mark_whats_new_seen() -> None:
+    """Record that this version has opened (and shown its What's New, if it had one)."""
+    with _SETTINGS_LOCK:
+        data = load_settings()
+        if data.get(LAST_RUN_VERSION_KEY) == APP_VERSION and UPDATE_NOTES_KEY not in data:
+            return
+        data[LAST_RUN_VERSION_KEY] = APP_VERSION
+        data.pop(UPDATE_NOTES_KEY, None)
+        save_settings(data)
 
 # ---------------------------------------------------------------------------
 # Updating when running from the .py files (Mac, Linux, or Windows from source).
@@ -7744,6 +8067,83 @@ class Downloader:
         part.unlink(missing_ok=True)
         raise DownloadError(f"Request failed for {entry.name} after {self.max_retries} attempts: {last_err}")
 
+def process_install_disc(game_dir: Path, iso_path: Path | None, progress_callback=None,
+                         game: str = "") -> bool:
+    """An install disc (see INSTALL_DISC_FILES): extract its ISO and keep only what the
+    console needs - the title ID folder, which the upload sends to
+    Content\\0000000000000000\\. Never converts to GOD / XEX.
+
+    The ISO is deleted once its title ID folder is out, so GOD All / XEX All can't pick
+    it up later. Returns False (after logging why) if no title ID folder turns up."""
+    game = game or game_dir.name
+    god_dir = game_dir / "GOD_Output"
+    if god_dir.exists():
+        # Left by an older version that converted this disc: it's no use on the console.
+        shutil.rmtree(god_dir, ignore_errors=True)
+        log_event(f"Install disc {game}: removed an old GOD conversion of it.")
+
+    if iso_path is None:
+        isos = [p for p in game_dir.rglob("*.iso") if p.is_file() and "GOD_Output" not in p.parts]
+        iso_path = isos[0] if isos else None
+
+    if iso_path is None:
+        if not unpack_disc_installer_content(game_dir, game)[0]:
+            return False
+        _root, title_dirs = find_content_upload_roots(game_dir, max_depth=CONTENT_SCAN_DEPTH_HINTED)
+        if title_dirs:
+            log_event(f"Install disc {game}: already extracted - title ID folder "
+                      f"{', '.join(d.name for d in title_dirs)} is ready to upload.")
+            return True
+        log_event(f"Install disc {game}: no ISO and no title ID folder found in {game_dir}.")
+        return False
+
+    out_dir = game_dir / iso_path.stem
+    if out_dir.exists():
+        shutil.rmtree(out_dir, ignore_errors=True)      # never mix with a half-finished earlier attempt
+    if progress_callback:
+        progress_callback("Install disc: extracting ISO...")
+    log_event(f"Install disc {game}: extracting {iso_path.name} (no GOD / XEX conversion).")
+    _mark_processing(game_dir, "install disc extraction", [out_dir])
+
+    def work():
+        xgd_extract.extract_image(iso_path, out_dir, overwrite=True)
+
+    if not _run_tool(work, progress_callback, "Install disc extraction", game):
+        _undo_processing(game_dir, "failed")
+        return False
+    _clear_processing(game_dir)
+
+    if not unpack_disc_installer_content(out_dir, game)[0]:
+        log_event(f"Install disc {game}: the ISO was kept, extracted files are in {out_dir}.")
+        return False
+    try:
+        gather_stray_content_folders(out_dir)
+    except Exception as exc:
+        log_event(f"Stray content folder check failed for {game}: {exc}")
+    _root, title_dirs = find_content_upload_roots(out_dir, max_depth=CONTENT_SCAN_DEPTH_HINTED)
+    if not title_dirs:
+        log_event(f"Install disc {game}: the ISO was extracted to {out_dir} but there is no "
+                  f"title ID folder in it. If this isn't really an install disc, remove it from "
+                  f"INSTALL_DISC_FILES in bman_settings.py. The ISO was kept.")
+        return False
+
+    log_event(f"Install disc {game}: title ID folder {', '.join(d.name for d in title_dirs)} "
+              f"ready - it goes to Content\\0000000000000000\\ on upload.")
+    try:
+        inside_extracted = EXTRACT_DIR.resolve() in iso_path.resolve().parents
+    except OSError:
+        inside_extracted = False
+    if inside_extracted:                                # never delete the download itself
+        try:
+            iso_path.unlink()
+            log_event(f"Install disc {game}: deleted {iso_path.name} (not needed any more).")
+        except OSError as exc:
+            log_event(f"Install disc {game}: could not delete {iso_path.name}: {exc}")
+    if progress_callback:
+        progress_callback("Install disc ready (title ID folder extracted)")
+    return True
+
+
 def handle_post_download(file_path: Path, entry: Files | None = None, conversion_mode: str = "3", progress_callback=None) -> bool:
     """Extract / convert a finished download. Returns False (after logging why) if any step fails.
 
@@ -7880,12 +8280,63 @@ def _god_title(iso_path: Path, game_root: Path | None) -> str:
     except OSError:
         pass
     candidates.append(iso_path.stem)
+    # Multi-disc games: each disc is its own GOD package in the same title ID folder,
+    # so without this both would show on the dashboard under the identical name.
+    # A game with only one play disc (GTA V: Disc 1 installs, Disc 2 is played) gets
+    # no number - there is nothing to tell it apart from.
+    disc = ""
     for raw in candidates:
-        title = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", raw)
+        if is_dlc_disc_name(raw):
+            disc = " (DLC Installer)"           # its game disc is called just the game's name
+            break
+        found = _GOD_DISC_TAG_RE.search(raw)
+        if found:
+            if not _only_play_disc(raw):
+                disc = f" (Disc {int(found.group(1))})"
+            break
+    for raw in candidates:
+        title = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", display_name(raw))   # NAME_FIXES spellings
         title = re.sub(r"[_\s]+", " ", title).strip(" -.")
         if title:
-            return title
+            return title[:63 - len(disc)].rstrip(" -.") + disc
     return ""
+
+
+# [DVD2], (Disc 2), Disc2, CD 2 ... in a download's name
+_GOD_DISC_TAG_RE = re.compile(r"(?:\bDVD|\bDis[ck]|\bCD)\s*0*([1-9])\b", re.IGNORECASE)
+
+
+def _disc_game_key(name: str) -> str:
+    """'Grand Theft Auto 5 [RF][DVD2].zip' -> 'grand theft auto 5': the game, without tags."""
+    base = re.split(r"[\[\(]", _disc_key(name), maxsplit=1)[0]
+    return re.sub(r"\s+", " ", base).strip(" -.")
+
+
+def _play_discs_by_game() -> dict:
+    """{game: {disc numbers}} for every play disc in MULTI_DISC_GOD_FILES (switch on or off)."""
+    found: dict = {}
+    for name in MULTI_DISC_GOD_FILES:
+        if is_install_disc_name(name) or _disc_key(name) in _disc_keys(DLC_DISC_FILES, True):
+            continue
+        tag = _GOD_DISC_TAG_RE.search(name)
+        if tag:
+            found.setdefault(_disc_game_key(name), set()).add(int(tag.group(1)))
+    return found
+
+
+_PLAY_DISCS_BY_GAME = _play_discs_by_game()
+
+# Games that have an install or DLC disc: their other disc is the play disc.
+_GAMES_WITH_SIDE_DISC = frozenset(_disc_game_key(n) for n in INSTALL_DISC_FILES + DLC_DISC_FILES)
+
+
+def _only_play_disc(name: str) -> bool:
+    """True if this disc is its game's only play disc (GTA V Disc 2: Disc 1 installs)."""
+    game = _disc_game_key(name)
+    numbers = _PLAY_DISCS_BY_GAME.get(game)
+    if numbers is not None:
+        return len(numbers) == 1
+    return game in _GAMES_WITH_SIDE_DISC
 
 
 def run_god(iso_path: Path, output_god_dir: Path, progress_callback, game: str,
@@ -7970,8 +8421,20 @@ def _handle_post_download(file_path: Path, conversion_mode: str, progress_callba
         _undo_processing(game_extract_dir, "unfinished")
         game_extract_dir.mkdir(parents=True, exist_ok=True)
 
+    # Install discs ignore the GOD / XEX / extract choice completely (bman_settings.py).
+    install_disc = is_install_disc_name(name)
+    if not install_disc and conversion_mode != "2" and is_multi_disc_play_name(name):
+        log_event(f"{name} is one disc of a multi-disc game - converting it to GOD "
+                  f"(ignoring the {'XEX' if conversion_mode == '1' else 'no conversion'} choice).")
+        conversion_mode = "2"
+    if install_disc and conversion_mode != "3":
+        log_event(f"{name} is an install disc - ignoring the "
+                  f"{ {'1': 'XEX', '2': 'GOD'}.get(conversion_mode, conversion_mode) } choice, "
+                  f"it is extracted to its title ID folder instead.")
+
     god_output_dir = game_extract_dir / "GOD_Output"
-    if conversion_mode == "2" and god_output_dir.exists() and any(god_output_dir.iterdir()):
+    if (not install_disc and conversion_mode == "2" and god_output_dir.exists()
+            and any(god_output_dir.iterdir())):
         log_event(f"GOD output already exists for {name}, skipping extraction/conversion.")
         return True
 
@@ -8046,6 +8509,9 @@ def _handle_post_download(file_path: Path, conversion_mode: str, progress_callba
             iso_files = [p for p in game_extract_dir.rglob("*.iso") if "GOD_Output" not in p.parts]
             if iso_files:
                 iso_path = iso_files[0]
+
+    if install_disc:
+        return process_install_disc(game_extract_dir, iso_path, progress_callback, name)
 
     if conversion_mode == "3":
         return True
@@ -8141,10 +8607,11 @@ def predict_upload_folders(mode: str) -> list[tuple[str, str]]:
                 if kind in ("missing", "empty"):
                     continue
                 seen.add(game_dir.name)
-                if kind == "god":
+                if kind in ("god", "content", "needs_install_extract"):
                     continue
-                if mode == "2" and any(p.is_file() and "GOD_Output" not in p.parts
-                                       for p in game_dir.rglob("*.iso")):
+                if ((mode == "2" or is_multi_disc_play_name(game_dir.name))
+                        and any(p.is_file() and "GOD_Output" not in p.parts
+                                for p in game_dir.rglob("*.iso"))):
                     continue                    # about to be converted to GOD
                 if kind == "needs_convert":
                     if mode == "1" and path is not None:
@@ -8159,7 +8626,9 @@ def predict_upload_folders(mode: str) -> list[tuple[str, str]]:
     if mode == "1":
         # Not unpacked yet, so go by the file name: the ISO inside is normally called the same.
         for archive in find_unextracted_archives():
-            if archive.stem not in seen and catalog_entry_for_filename(archive.name) is None:
+            if (archive.stem not in seen and catalog_entry_for_filename(archive.name) is None
+                    and not is_install_disc_name(archive.name)
+                    and not is_multi_disc_play_name(archive.name)):
                 found.append((archive.stem, archive.stem))
     return found
 
@@ -8171,6 +8640,16 @@ def bulk_convert_iso(iso_path: Path, conversion_mode: str, progress_callback=Non
     """
     try:
         game_root = game_root_for_iso(iso_path)
+        if is_install_disc_name(game_root.name) or is_install_disc_name(iso_path.name):
+            log_event(f"{game_root.name} is an install disc - extracting its title ID folder "
+                      f"instead of converting it.")
+            ok = process_install_disc(game_root, iso_path, progress_callback, game_root.name)
+            return "done" if ok else "failed"
+        if conversion_mode == "1" and (is_multi_disc_play_name(game_root.name)
+                                       or is_multi_disc_play_name(iso_path.name)):
+            log_event(f"{game_root.name} is one disc of a multi-disc game - converting it to "
+                      f"GOD instead of XEX.")
+            conversion_mode = "2"
         if conversion_mode == "2":
             output_god_dir = game_root / "GOD_Output"
             try:

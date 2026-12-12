@@ -16,7 +16,34 @@ The Retro Downloader has its own settings in retro\\bman_core.py.
 # ============================================================================
 # Raise APP_VERSION for every release and set the same number in version.json on GitHub.
 
-APP_VERSION = "1.91"
+APP_VERSION = "1.92"
+
+# What changed in each version, shown once in a "What's New" popup the first time
+# the app opens after an update (exe or .py files). Add an entry here every time you
+# raise APP_VERSION. If a user skipped versions, every entry between the version they
+# had and this one is shown, newest first. Entries above APP_VERSION are ignored, so
+# you can write the next version's notes ahead of time.
+# If there is no entry for the new version, the popup falls back to the "notes" from
+# version.json that the update was installed from.
+CHANGELOG = {
+    "1.92": [
+        "Added this What's New window - it shows once after each update.",
+        "Install discs (like GTA V Disc 1 or Watch Dogs Disc 1) are now handled automatically: "
+        "they're extracted and their title ID folder goes straight to Content\\0000000000000000, "
+        "even if you picked GOD or XEX.",
+        "Multi-disc games converted to GOD now show which disc is which on the dashboard "
+        "(e.g. \"Mass Effect 2 (Disc 2)\"), and use the corrected game name.",
+        "Games you swap discs in (like L.A. Noire or Lost Odyssey) are now always converted "
+        "to GOD, so all their discs stay together on the console.",
+        "DLC installer discs converted to GOD are now labelled \"(DLC Installer)\" so they "
+        "don't look like a second copy of the game.",
+    ],
+    "1.91": [
+        "Specific title ID folders are now moved to the right place automatically.",
+        "Running from the .py files? The app can now update itself.",
+        "Fixed scrolling on laptops.",
+    ],
+}
 
 # version.json the app checks for updates (version, url, sha256, notes)
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/BmanGames024/bman-downloader/refs/heads/main/version.json"
@@ -302,6 +329,218 @@ CONTENT_SCAN_DEPTH = 6
 
 
 # ============================================================================
+# INSTALL DISCS
+# ============================================================================
+# Some multi-disc games have an "install disc": it isn't played, its data goes on the
+# hard drive. Inside the ISO is Content\...\<title ID>\, and that title ID folder
+# belongs in Content\0000000000000000\ on the console.
+#
+# True = every file listed below is ALWAYS handled like that, whatever was picked:
+#   - the GOD / XEX choice is never shown or asked for it (single, bulk and
+#     collection downloads, and the Downloads tab buttons)
+#   - after downloading, its ISO is extracted, the title ID folder is found, and the
+#     ISO is deleted (so GOD All / XEX All can never convert it)
+#   - FTP / HDD uploads (and Upload All) send only the title ID folder to
+#     Content\0000000000000000\, the same way GOD games and DLC go
+# False = they are treated like any other game again.
+FORCE_INSTALL_DISC_EXTRACT = True
+
+# The install discs, by file name as it is on archive.org (the extension doesn't
+# matter, capitals don't matter). Add or remove names here.
+INSTALL_DISC_FILES = (
+    "Alien Isolation [RF][DVD1].rar",
+    "Call of Duty 10 Ghosts [RF][DVD2].rar",
+    "Call Of Duty 11 Advanced Warfare [PAL][NTSCU][DVD1].rar",
+    "Call Of Duty 11 Advanced Warfare [RF][DVD1].rar",
+    "Call of Duty 11 Advanced Warfare [PAL][DVD1].rar",
+    "Dragon Age Inquisition [RF][DVD1].rar",
+    "Dragons Dogma Dark Erisen [RF][DVD2].rar",            # optional HD textures / Japanese voices
+    "Forza 3 [NTSCU][DVD2].zip",
+    "Forza 3 Ultimate Collection [PAL][DVD2].rar",
+    "Forza 4 [NTSCU][DVD2].zip",
+    "Forza 4 [PAL][DVD2].rar",
+    "Forza Motorsport 4 [NTSCJ][DVD2].zip",
+    "Grand Theft Auto 5 [RF][DVD1].zip",
+    "Guitar Hero Live [RF][DVD2].zip",
+    "Halo 4 [PAL][PL][DVD2].zip",
+    "Halo 4 [RF][DVD2][SPA,ENG].zip",
+    "Metal Gear Solid V The Phantom Pain [RF][DVD1].zip",
+    "Middle-Earth Shadow of Mordor [RF][DVD1].zip",
+    "Resident Evil  6 [RF][DVD2].zip",                     # voice-over (language) pack
+    "The Crew [RF][DVD1].zip",
+    "Watch Dogs [PAL][NTSCU][DVD1][ENG][BR].zip",
+    "Watch Dogs [RF][DVD1].zip",
+    "Wolfenstein The New Order [RF][DVD1].zip",
+    # Not listed on purpose:
+    #   Battlefield Hardline [RF][DVD1] - its install is also the multiplayer play disc
+)
+
+# Multi-disc games with more than one play disc - games you swap discs in (L.A. Noire,
+# Mass Effect 2, Lost Odyssey, the Battlefield single-player / multiplayer discs...).
+# Games with only one play disc plus an install or DLC disc (GTA V, Watch Dogs, Skyrim LE)
+# are not listed: their play disc works as XEX too, so it keeps the normal choice.
+# True = every file in MULTI_DISC_GOD_FILES is always converted to GOD: no XEX / Just
+# Download choice is offered, and bulk downloads and XEX All convert them to GOD too.
+# GOD keeps the discs together in one title ID folder, each named "(Disc N)" on the
+# dashboard.
+# False = they get the normal GOD / XEX choice again.
+FORCE_MULTI_DISC_GOD = True
+
+# The play discs, by file name as it is on archive.org (the extension doesn't matter,
+# capitals don't matter). Add or remove names here. A file in INSTALL_DISC_FILES or
+# DLC_DISC_FILES is never forced to GOD, even if it is listed here too.
+MULTI_DISC_GOD_FILES = (
+    "Adidas MiCoach [NTSCU][Kinect][DVD1].rar",
+    "Adidas MiCoach [NTSCU][Kinect][DVD2].rar",
+    "Adidas MiCoach [PAL][Kinect][DVD1].rar",
+    "Adidas MiCoach [PAL][Kinect][DVD2].rar",
+    "Assassins Creed III [RF] [DVD1].rar",
+    "Assassins Creed III [RF] [DVD2].rar",
+    "Assassins Creed IV Black Flag [RF][DVD1].rar",
+    "Assassins Creed IV Black Flag [RF][DVD2].rar",
+    "Batman Arkham Origins [RF][DVD1].rar",
+    "Batman Arkham Origins [RF][DVD2].rar",
+    "Battlefield 3 [PAL][NTSCU][DVD1].rar",
+    "Battlefield 3 [PAL][NTSCU][DVD2].rar",
+    "Battlefield 4 [PAL][NTSCU][DVD1].rar",
+    "Battlefield 4 [PAL][NTSCU][DVD2].rar",
+    "Battlefield Hardline [RF][DVD1].rar",
+    "Battlefield Hardline [RF][DVD2].rar",
+    "Blue Dragon [RF][DVD1].rar",
+    "Blue Dragon [RF][DVD2].rar",
+    "Blue Dragon [RF][DVD3].rar",
+    "Castlevania Lords of Shadow [RF][DVD1].rar",
+    "Castlevania Lords of Shadow [RF][DVD2].rar",
+    "Dead Space 2 [PAL][DVD1].rar",
+    "Dead Space 2 [PAL][DVD2].rar",
+    "Dead Space 2 [RF][DVD1].rar",
+    "Dead Space 2 [RF][DVD2].rar",
+    "Dead Space 3 [PAL][NTSCU][DVD1].rar",
+    "Dead Space 3 [PAL][NTSCU][DVD2].rar",
+    "Deus Ex Human Revolution Directors Cut [RF][DVD1].rar",
+    "Deus Ex Human Revolution Directors Cut [RF][DVD2].rar",
+    "Final Fantay 13 [PAL][NTSCU][DVD1].rar",
+    "Final Fantay 13 [PAL][NTSCU][DVD2].rar",
+    "Final Fantay 13 [PAL][NTSCU][DVD3].rar",
+    "Grand Theft Auto IV Complete Edition [NTSCJ][DVD1].zip",
+    "Grand Theft Auto IV Complete Edition [NTSCJ][DVD2].zip",
+    "Halo 3 ODST [RF][DVD1][ENG].zip",
+    "Halo 3 ODST [RF][DVD1][MEX].zip",
+    "Halo 3 ODST [RF][DVD1][SPA].rar",
+    "Halo 3 ODST [RF][DVD2][ENG,SPA,MEX].rar",
+    "Hitman HD Trilogy [RF][DVD1].rar",
+    "Hitman HD Trilogy [RF][DVD2].rar",
+    "Infinite Undiscovery [NTSCU][DVD1].zip",
+    "Infinite Undiscovery [NTSCU][DVD2].zip",
+    "Infinite Undiscovery [PAL][DVD1].zip",
+    "Infinite Undiscovery [PAL][DVD2].zip",
+    "Kinect Nat Geo TV [RF][Kinect][DVD1].zip",
+    "Kinect Nat Geo TV [RF][Kinect][DVD2].zip",
+    "Kinect Rush a Disney Pixar Adventure [RF][Kinect][DVD1].zip",
+    "Kinect Rush a Disney Pixar Adventure [RF][Kinect][DVD2].zip",
+    "Kinect Sesame Street TV [RF][Kinect][DVD1].zip",
+    "Kinect Sesame Street TV [RF][Kinect][DVD2].zip",
+    "L.A. Noire The Complete Edition [RF][DVD1].rar",
+    "L.A. Noire The Complete Edition [RF][DVD2].rar",
+    "L.A. Noire The Complete Edition [RF][DVD3].rar",
+    "L.A. Noire The Complete Edition [RF][DVD4].rar",
+    "Lost Oddisey [RF][DVD1].zip",
+    "Lost Oddisey [RF][DVD2].zip",
+    "Lost Oddisey [RF][DVD3].zip",
+    "Lost Oddisey [RF][DVD4].zip",
+    "Magna Carta 2 [NTSCU][DVD1].zip",
+    "Magna Carta 2 [NTSCU][DVD2].zip",
+    "MagnaCarta 2 [PAL][DVD1].zip",
+    "MagnaCarta 2 [PAL][DVD2].zip",
+    "Mass Effect 2 [RF][DVD1].zip",
+    "Mass Effect 2 [RF][DVD2].zip",
+    "Mass Effect 3 [RF][DVD1].rar",
+    "Mass Effect 3 [RF][DVD2].rar",
+    "Max Payne 3 [RF][DVD1].rar",
+    "Max Payne 3 [RF][DVD2].rar",
+    "Medal of Honor Warfighter [PAL][PL][DVD1].zip",
+    "Medal of Honor Warfighter [PAL][PL][DVD2].zip",
+    "Medal Of Honor Warfighter [RF][DVD1].rar",
+    "Medal Of Honor Warfighter [RF][DVD2].rar",
+    "Metal Gear Solid HD Coleccion [PAL][DVD1].zip",
+    "Metal Gear Solid HD Coleccion [PAL][DVD2].zip",
+    "Metal Gear Solid HD Collection [NTSCU][NTSCJ][DVD1].zip",
+    "Metal Gear Solid HD Collection [NTSCU][NTSCJ][DVD2].zip",
+    "Quake 4 [RF][DVD1].zip",
+    "Quake 4 [RF][DVD2][Bonus].zip",
+    "Rage [NTSCU][DVD1].zip",
+    "Rage [NTSCU][DVD2].zip",
+    "Rage [NTSCU][DVD3].zip",
+    "Rage [PAL][DVD1].zip",
+    "Rage [PAL][DVD2].zip",
+    "Rage [PAL][DVD3].zip",
+    "Red Dead Redemtion GOTY [RF][DVD1].zip",
+    "Red Dead Redemtion GOTY [RF][DVD2].zip",
+    "Splinter Cell Blacklist [PAL][DVD1][ENG][GER][ITA][POL].zip",
+    "Splinter Cell Blacklist [PAL][DVD2][ENG][GER][ITA][POL].zip",
+    "Splinter Cell Blacklist [RF][DVD1].zip",
+    "Splinter Cell Blacklist [RF][DVD2].zip",
+    "Star Ocean the last Hope [NTSCU][DVD1].zip",
+    "Star Ocean the last Hope [NTSCU][DVD2].zip",
+    "Star Ocean the last Hope [NTSCU][DVD3].zip",
+    "Star Ocean the last Hope [PAL][DVD1].zip",
+    "Star Ocean the last Hope [PAL][DVD2].zip",
+    "Star Ocean the last Hope [PAL][DVD3].zip",
+    "The Last Remnant [NTSCU][NTSCJ][DVD1].zip",
+    "The Last Remnant [NTSCU][NTSCJ][DVD2].zip",
+    "The Last Remnant [PAL][DVD1].zip",
+    "The Last Remnant [PAL][DVD2].zip",
+    "The Witcher 2 Assassins of Kings [PAL][PL][DVD1].zip",
+    "The Witcher 2 Assassins of Kings [PAL][PL][DVD2].zip",
+    "The Witcher 2 Assassins of Kings GOTY [NTSCU][DVD1].zip",
+    "The Witcher 2 Assassins of Kings GOTY [NTSCU][DVD2].zip",
+    "The Witcher 2 Assassins of Kings GOTY [PAL][DVD1].zip",
+    "The Witcher 2 Assassins of Kings GOTY [PAL][DVD2].zip",
+    "Wolfenstein The New Order [RF][DVD2].zip",
+    "Wolfenstein The New Order [RF][DVD3].zip",
+    "Wolfenstein The New Order [RF][DVD4].zip",
+)
+
+# DLC / add-on discs (a GOTY or Complete edition's second disc). Each is an installer:
+# its DLC packages sit on the disc in Content\0000000000000000\FFED2000\, and running the
+# disc on the console copies them into the game's folder.
+# True = the app does that copy itself, whatever was picked: it extracts the ISO, reads
+# each package's header for its game's title ID and content type, moves it to
+# Content\0000000000000000\<title ID>\<content type>\ (DLC is 00000002), and uploads
+# that. If any file on the disc isn't a package, nothing is moved and the ISO is kept.
+# The disc's title update (title_update.bin) is left out.
+# False = DLC discs get the normal GOD / XEX choice; run one on the console to install.
+FORCE_DLC_DISC_EXTRACT = True
+
+DLC_DISC_FILES = (
+    "Batman Arkam City GOTY [RF] [DVD2].rar",
+    "Bioshock GOTY [RF][DVD2].rar",
+    "Bioshock 2 GOTY [RF][DVD2].rar",
+    "Bioshock Infinite Complete Edition [RF][DVD2].rar",
+    "Borderlands GOTY [RF][DVD2][DLC].rar",
+    "Borderlands 2 GOTY [RF][DVD2][DLC].rar",
+    "Borderlands [Triple Pack][RF][DVD2].rar",
+    "Borderlands 2 [Triple Pack][RF][DVD2].rar",
+    "Borderlands The Pre-Sequel [Triple Pack][RF][DVD2].rar",
+    "Dark Souls II Scholar of the First Sin [RF][DVD2].rar",
+    "Dishonored GOTY [PAL][DVD2].rar",
+    "Dragon Age Origin Ultimate Edition [RF][DVD2].rar",
+    "Fallout 3 GOTY [PAL][NTSCU][DVD2].rar",
+    "Fallout 3 GOTY [PAL][NTSCU][DVD2][ENG].zip",
+    "Fallout New Vegas Ultimate [PAL][NTSCU][DVD2][SPA,ENG].zip",
+    "Ghost Recon Advanced Warfighter 2 Legacy Edition [RF][DVD2].rar",
+    "Mafia 2 Directors Cut [PAL][DVD2][Polish][Czech].zip",
+    "Saints Row 4 Game of the Century Edition [RF][DVD1].zip",     # disc 1 is the DLC disc here
+    "Saints Row The Thrid Full Package [RF][DVD1].zip",     # disc 1 is the DLC installer here
+    "Star Wars The Force Unleashed Ultimate Sith Edition [RF][DVD2].zip",
+    "The Elder Scrolls Oblivion IV GOTY [PAL][DVD2][SPA].zip",
+    "The Elder Scrolls Oblivion IV GOTY [PAL][NTSCU][DVD2][ENG].zip",
+    "The Elder Scrolls V Skyrim LE [NTSCJ][DVD2].zip",
+    "The Elder Scrolls V Skyrim Legendary Edition [PAL][NTSCU][DVD2][ENG].zip",
+)
+
+
+# ============================================================================
 # HDD (direct-attached Xbox 360 drive)
 # ============================================================================
 
@@ -456,6 +695,10 @@ ACCENT_PRESETS = (
 
 # older log files in core\logs are deleted
 LOG_FILES_TO_KEEP = 30
+
+# lines kept in the Logs tab; older lines are dropped from the tab (the log file
+# in core\logs still has everything). Keeps long sessions from slowing the app down.
+LOG_VIEW_MAX_LINES = 5000
 
 # how often background work is drawn on screen
 UI_PUMP_MS = 60

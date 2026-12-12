@@ -41,7 +41,9 @@ from bman_core import (
     UPLOAD_KIND_LABELS, _BULK_STATUS_SLOT, _HOVER_FACTOR, _drain_ui_pending,
     _has_iso, _shade, _write_archive_credentials, accent_fg, accent_hover,
     analyze_upload_target, apply_download_settings, apply_update, bulk_convert_iso,
-    check_for_update, cleanup_update_leftovers,
+    check_for_update, cleanup_update_leftovers, mark_whats_new_seen, remember_update_notes, whats_new,
+    is_install_disc_name, is_multi_disc_play_name, conversion_mode_for, is_dlc_disc_name,
+    LOG_VIEW_MAX_LINES,
     can_update_from_source, install_source_update, relaunch_from_source, community_can_share, community_entry_stamp,
     content_scan_depth,
     contrast_text_for, current_accent, delete_collection,
@@ -98,6 +100,27 @@ def fit_dialog_to_content(dialog) -> None:
         needed = int(dialog.winfo_reqheight() / scale) + 2
         if needed > height:
             dialog.geometry(f"{width}x{needed}")
+    except Exception:
+        pass
+
+
+def append_to_log_view(textbox, text: str, max_lines: int = LOG_VIEW_MAX_LINES) -> None:
+    """Add text to the Logs tab, keeping only the last max_lines lines.
+
+    A Tk text box gets slower with every line it holds, so a long session (big bulk
+    jobs log a lot) used to make the whole window sluggish. The full log is still in
+    core\\logs. It only scrolls to the end if it was already there, so reading
+    older lines isn't interrupted by new ones arriving."""
+    try:
+        at_end = textbox.yview()[1] >= 0.999
+        textbox.configure(state="normal")
+        textbox.insert("end", text)
+        lines = int(textbox.index("end-1c").split(".")[0])
+        if lines > max_lines:
+            textbox.delete("1.0", f"{lines - max_lines + 1}.0")
+        if at_end:
+            textbox.see("end")
+        textbox.configure(state="disabled")
     except Exception:
         pass
 
@@ -699,6 +722,62 @@ def show_info_popup(master, title: str, message: str) -> None:
         master.wait_window(dialog)
     except Exception as exc:
         log_event(f"Popup failed ({title}): {exc}")
+
+
+class WhatsNewDialog(ctk.CTkToplevel):
+    """Shown once after an update: what changed in each version since the last one that ran."""
+
+    def __init__(self, master, releases: list):
+        super().__init__(master)
+        current = releases[0][0] if releases else APP_VERSION
+        self.title("What's New")
+        self.geometry("520x420")
+        self.minsize(420, 300)
+        self.transient(master)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+        ctk.CTkLabel(self, text=f"Updated to version {current}",
+                     font=ctk.CTkFont(size=18, weight="bold"),
+                     anchor="w", justify="left").pack(anchor="w", padx=20, pady=(20, 2))
+        sub = "Here's what changed:" if len(releases) == 1 else \
+            f"Here's what changed in the {len(releases)} versions since you last opened the app:"
+        ctk.CTkLabel(self, text=sub, text_color="gray", anchor="w",
+                     justify="left").pack(anchor="w", padx=20, pady=(0, 8))
+
+        ctk.CTkButton(self, text="Got it", width=120, fg_color="#2b8a3e",
+                      hover_color="#236c31", command=self._close).pack(side="bottom", pady=(8, 20))
+
+        body = ctk.CTkScrollableFrame(self, fg_color=("gray92", "gray14"), corner_radius=8)
+        body.pack(fill="both", expand=True, padx=20)
+        for index, (version, changes) in enumerate(releases):
+            if len(releases) > 1:
+                ctk.CTkLabel(body, text=f"Version {version}", font=ctk.CTkFont(size=14, weight="bold"),
+                             anchor="w").pack(anchor="w", fill="x", padx=8, pady=(12 if index else 6, 2))
+            for change in changes:
+                row = ctk.CTkFrame(body, fg_color="transparent")
+                row.pack(anchor="w", fill="x", padx=8, pady=3)
+                ctk.CTkLabel(row, text="•", width=14, anchor="n").pack(side="left", anchor="n")
+                ctk.CTkLabel(row, text=change, wraplength=420, justify="left",
+                             anchor="nw").pack(side="left", fill="x", expand=True, anchor="n")
+
+        self.bind("<Return>", lambda _e: self._close())
+        self.bind("<Escape>", lambda _e: self._close())
+        self.after(120, self._grab)
+
+    def _grab(self):
+        try:
+            self.grab_set()
+            self.lift()
+            self.focus_force()
+        except Exception:
+            pass
+
+    def _close(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        self.destroy()
 
 
 class ConfirmDialog(ctk.CTkToplevel):
@@ -3069,6 +3148,14 @@ class ArchiveGUI(ctk.CTk):
         self._pending_update = None
         self._update_checking = False
         self._update_installing = False
+        try:
+            # Read before anything this run saves settings (a fresh install has none yet).
+            self._whats_new = whats_new()
+            if not self._whats_new:
+                mark_whats_new_seen()
+        except Exception as exc:
+            log_event(f"What's New check failed: {exc}")
+            self._whats_new = []
         self._last_input = 0.0          # when the mouse or keyboard was last used (time.monotonic)
         self._queue_start_lock = threading.Lock()
         # Downloading and the work after it (extract / convert / upload) are two
@@ -3212,6 +3299,8 @@ class ArchiveGUI(ctk.CTk):
         self.bind_all("<Control-a>", self._on_select_all_key)
         self.bind_all("<Control-A>", self._on_select_all_key)
 
+        if self._whats_new:
+            self.after(1000, self._show_whats_new)
         self.after(1500, lambda: self._start_update_check(manual=False))
         self.after(900, lambda: self._start_ftp_check(manual=False))
         self.after(1200, lambda: self._start_hdd_check(manual=False))
@@ -3396,13 +3485,7 @@ class ArchiveGUI(ctk.CTk):
             pass
 
         if chunks:
-            try:
-                self.log_textbox.configure(state="normal")
-                self.log_textbox.insert("end", "".join(chunks))
-                self.log_textbox.see("end")
-                self.log_textbox.configure(state="disabled")
-            except Exception:
-                pass
+            append_to_log_view(self.log_textbox, "".join(chunks))
 
         self.after(150, self._drain_log_queue)
 
@@ -4148,7 +4231,7 @@ class ArchiveGUI(ctk.CTk):
 
         note = ctk.CTkLabel(
             self.action_sub,
-            text="Format and destination are asked once, for the whole selection.",
+            text="Format and destination asked once for all",
             text_color="#00FF40",
         )
         note.pack(side="left", padx=5)
@@ -4197,7 +4280,13 @@ class ArchiveGUI(ctk.CTk):
             widget.destroy()
         self.conversion_widgets.clear()
 
-        if entry.allow_iso_conversion:
+        if entry.allow_iso_conversion and is_multi_disc_play_name(entry.name):
+            self.conversion_var.set("2")
+            lbl = ctk.CTkLabel(self.action_sub, text_color="#00FF40",
+                               text="Play disc - auto converted to GOD")
+            lbl.pack(side="left", padx=(0, 5))
+            self.conversion_widgets.append(lbl)
+        elif entry.allow_iso_conversion:
             self.conversion_var.set("2") 
             lbl = ctk.CTkLabel(self.action_sub, text="Post-Process:")
             lbl.pack(side="left", padx=(0, 5))
@@ -4216,14 +4305,20 @@ class ArchiveGUI(ctk.CTk):
             self.conversion_widgets.append(rb3)
         else:
             self.conversion_var.set("3")
-            if entry_is_content(entry):
-                info_text = "Title ID content - only the title ID folder (e.g. 584E07D2) is uploaded."
+            if is_install_disc_name(entry.name) and is_dlc_disc_name(entry.name):
+                info_text = "DLC disc - auto converted"
+                info_color = "#00FF40"
+            elif is_install_disc_name(entry.name):
+                info_text = "Install disc - auto converted"
+                info_color = "#00FF40"
+            elif entry_is_content(entry):
+                info_text = "Title ID content - no conversion needed"
                 info_color = "#00FF40"
             elif is_og_xbox_entry(entry):
                 info_text = ""            # OG Xbox games show their XEFU line instead
                 info_color = "#00FF40"
             else:
-                info_text = "ISO conversion disabled for this source (Just Download)."
+                info_text = "Just download - no conversion"
                 info_color = "#00FF40"
             if info_text:
                 info_lbl = ctk.CTkLabel(self.action_sub, text=info_text, text_color=info_color)
@@ -4532,7 +4627,7 @@ class ArchiveGUI(ctk.CTk):
         for entry in entries:
             if entry is None:
                 continue
-            conv_mode = mode if entry.allow_iso_conversion else "3"
+            conv_mode = conversion_mode_for(entry, mode)
             job = QueuedDownload(entry, conv_mode, upload_job)
             if self._job_needs_hdd_rename(job):
                 job.rename_ready.clear()        # its upload waits for the answer; the download does not
@@ -4687,7 +4782,7 @@ class ArchiveGUI(ctk.CTk):
 
         upload_job = None
         if destination in ("ftp", "hdd") and all(
-                self._upload_is_forced(e, mode if e.allow_iso_conversion else "3") for e in entries):
+                self._upload_is_forced(e, conversion_mode_for(e, mode)) for e in entries):
             upload_job = (destination, self._forced_upload_dir(destination))
             log_event(f"Every selected item goes to {self._forced_upload_note(destination)} - "
                       f"no folder to pick.")
@@ -4728,7 +4823,7 @@ class ArchiveGUI(ctk.CTk):
         if not self.selected_file:
             return
         entry = self.selected_file
-        conv_mode = self.conversion_var.get() if entry.allow_iso_conversion else "3"
+        conv_mode = conversion_mode_for(entry, self.conversion_var.get())
 
         upload_job = None
         want_ftp = self.ftp_online and self.ftp_upload_var.get()
@@ -6138,7 +6233,7 @@ class ArchiveGUI(ctk.CTk):
 
         upload_job = None
         if destination in ("ftp", "hdd") and all(
-                self._upload_is_forced(g, mode if g.allow_iso_conversion else "3")
+                self._upload_is_forced(g, conversion_mode_for(g, mode))
                 for g in collection.games):
             upload_job = (destination, self._forced_upload_dir(destination))
             log_event(f"Everything in '{collection.name}' goes to "
@@ -7874,6 +7969,24 @@ class ArchiveGUI(ctk.CTk):
             apply_download_settings(self.downloader)
         self.settings_status_lbl.configure(text="All download settings restored to their defaults.", text_color="green")
 
+    def _show_whats_new(self, tries: int = 0):
+        """The once-per-update What's New popup. Waits while the API key prompt is up."""
+        if not self._whats_new or self._update_installing:
+            return                  # an update is restarting the app: show it on the next start
+        if getattr(self, "_api_dialog_open", False) and tries < 120:
+            self.after(1000, lambda: self._show_whats_new(tries + 1))
+            return
+        releases, self._whats_new = self._whats_new, []
+        try:
+            WhatsNewDialog(self, releases)
+            log_event(f"Showed What's New for {APP_VERSION}.")
+        except Exception as exc:
+            log_event(f"Could not show What's New: {exc}")
+        try:
+            mark_whats_new_seen()
+        except Exception as exc:
+            log_event(f"Could not save that What's New was shown: {exc}")
+
     def open_update_settings(self):
         self.select_tab("settings")
         self.after(60, self._scroll_settings_to_updates)
@@ -8029,6 +8142,10 @@ class ArchiveGUI(ctk.CTk):
             return
 
         self.install_update_btn.pack_forget()
+        try:
+            remember_update_notes(self._pending_update)
+        except Exception as exc:
+            log_event(f"Could not save the update notes: {exc}")
         if self._app_busy():
             # The new version is already in place; restart once the work is done
             # so nothing in progress is cut off.
@@ -8318,7 +8435,8 @@ class DownloadItemFrame(ctk.CTkFrame):
 
             if iso_found and allow_iso:
                 self.convert_god_btn.pack(side="right", padx=2)
-                self.extract_xiso_btn.pack(side="right", padx=2)
+                if not is_multi_disc_play_name(self.raw_filename):
+                    self.extract_xiso_btn.pack(side="right", padx=2)
 
             if FTP_STATE.get("online") and has_extracted and not self.is_uploading:
                 self.ftp_upload_btn.pack(side="right", padx=2)
@@ -8424,6 +8542,8 @@ class DownloadItemFrame(ctk.CTkFrame):
         game_dir = EXTRACT_DIR / base_stem
         upload_kind, upload_path, upload_sub = analyze_upload_target(
             game_dir, content_hint=entry_is_content(self.entry))
+        if upload_kind == "needs_install_extract":
+            upload_kind = "content"         # install disc: its ISO is extracted as the upload starts
 
         if upload_kind in ("missing", "empty"):
             archive_path = DOWNLOAD_DIR / self.raw_filename

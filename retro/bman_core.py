@@ -548,10 +548,24 @@ def _installed(module_name: str, pip_name: str | None = None):
             # would just launch another copy. The module must be bundled.
             raise
         pip_name = pip_name or module_name
+        # A package pip can't install here (no build for this system, or a Python
+        # that won't let pip install) used to be tried again on every start, which
+        # slowed startup each time. After a failure it waits a day before trying again.
+        marker = CORE_DIR / f".pip_failed_{re.sub(r'[^A-Za-z0-9_.-]', '_', pip_name)}"
         try:
-            subprocess.check_call([sys.executable, "-m", "pip", "install", pip_name], creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-        except Exception:
-            pass
+            recently_failed = time.time() - marker.stat().st_mtime < 24 * 60 * 60
+        except OSError:
+            recently_failed = False
+        if not recently_failed:
+            try:
+                subprocess.check_call([sys.executable, "-m", "pip", "install", pip_name], creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                marker.unlink(missing_ok=True)
+            except Exception:
+                try:
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    marker.touch()
+                except OSError:
+                    pass
         return importlib.import_module(module_name)
 
 _installed("customtkinter", pip_name="customtkinter")
@@ -606,6 +620,7 @@ def log_event(message: str) -> None:
 # logs/bman_<date>_<time>.log next to the app, one file per run.
 LOG_DIR = MAIN_DIR / "logs"
 LOG_FILES_TO_KEEP = 30
+LOG_VIEW_MAX_LINES = 5000       # lines kept in the Logs tab (the log file keeps everything)
 LOG_FILE_PATH: Path | None = None
 _LOG_FILE_LOCK = threading.Lock()
 _LOG_FILE_HANDLE = None
@@ -860,20 +875,45 @@ def verify_archive_s3_keys(access: str, secret: str) -> tuple[str, str, str]:
         return KEYS_UNREACHABLE, "", f"archive.org is busy or down right now (HTTP {status}). Try again shortly."
     return KEYS_UNREACHABLE, "", f"Unexpected answer from archive.org (HTTP {status}). Try again."
 
-def load_settings() -> dict:
+# See the main app's bman_core.py: saves are locked and atomic so a crash mid-save
+# can't leave a half-written (and so empty-looking) settings or login file.
+_SETTINGS_LOCK = threading.RLock()
+
+
+def write_json_atomic(path: Path, data, indent: int | None = 2) -> None:
+    """Write JSON to `path` so it is either the old file or the new one, never half of each."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        data = json.loads((MAIN_DIR / SETTINGS_FILE).read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return data
-    except Exception:
-        pass
-    return {}
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=indent))
+            handle.flush()
+            os.fsync(handle.fileno())
+        _retry_os(lambda: os.replace(tmp, path), tries=8, delay=0.1)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def load_settings() -> dict:
+    with _SETTINGS_LOCK:
+        try:
+            data = json.loads((MAIN_DIR / SETTINGS_FILE).read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+        return {}
 
 def save_settings(data: dict) -> None:
-    try:
-        (MAIN_DIR / SETTINGS_FILE).write_text(json.dumps(data, indent=2), encoding="utf-8")
-    except Exception as exc:
-        print(f"Could not save settings: {exc}")
+    with _SETTINGS_LOCK:
+        try:
+            write_json_atomic(MAIN_DIR / SETTINGS_FILE, data)
+        except Exception as exc:
+            print(f"Could not save settings: {exc}")
 
 
 def delete_after_extract_enabled() -> bool:
@@ -2061,7 +2101,8 @@ def apply_download_settings(downloader) -> None:
         setattr(downloader, spec.attr, applied if spec.decimals else int(applied))
 
 def _write_archive_credentials(creds: dict) -> None:
-    (CORE_DIR / CREDS_FILE).write_text(json.dumps(creds, indent=2), encoding="utf-8")
+    # Shared with the main app; atomic so a half-written file can't read back as "no keys".
+    write_json_atomic(CORE_DIR / CREDS_FILE, creds)
 
 def save_archive_credentials(user_val: str, sig_val: str) -> None:
     existing = grab_archive_credentials()
