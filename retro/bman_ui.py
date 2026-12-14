@@ -1523,6 +1523,7 @@ class ArchiveGUI(ctk.CTk):
         super().__init__()
         self.title("Bman Retro Downloader")
         self.geometry("1050x700")
+        self.protocol("WM_DELETE_WINDOW", self.on_close_request)
 
         self.index = index
         self.downloader = None
@@ -1706,6 +1707,22 @@ class ArchiveGUI(ctk.CTk):
             text_color=("black", "white"), command=lambda: self.switch_app_action(target))
         self.app_switch_btn._accent_locked = True
         self.app_switch_btn.grid(row=row, column=0, padx=20, pady=(14, 10))
+
+    def on_close_request(self) -> None:
+        """The window's X button (and Alt+F4): ask first if a download or upload is running."""
+        import bman_switch
+        allowed = bman_switch.confirm_close(
+            self, lambda title, text: ask_confirm_popup(
+                self, title, text, confirm_text="Close anyway", cancel_text="Keep open"))
+        if not allowed:
+            return
+        reason = bman_switch.close_reason(self)
+        if reason:
+            log_event(f"Closed while still working - {reason}.")
+        try:
+            self.destroy()
+        except Exception:
+            os._exit(0)
 
     def switch_app_action(self, target: str) -> None:
         import bman_switch

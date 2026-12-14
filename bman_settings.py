@@ -16,7 +16,7 @@ The Retro Downloader has its own settings in retro\\bman_core.py.
 # ============================================================================
 # Raise APP_VERSION for every release and set the same number in version.json on GitHub.
 
-APP_VERSION = "1.92"
+APP_VERSION = "1.93"
 
 # What changed in each version, shown once in a "What's New" popup the first time
 # the app opens after an update (exe or .py files). Add an entry here every time you
@@ -26,6 +26,9 @@ APP_VERSION = "1.92"
 # If there is no entry for the new version, the popup falls back to the "notes" from
 # version.json that the update was installed from.
 CHANGELOG = {
+    "1.93": [
+        "Added a confirm when closing the app if its downloading or extracting or uploading to ftp",
+    ],
     "1.92": [
         "Added this What's New window - it shows once after each update.",
         "Install discs (like GTA V Disc 1 or Watch Dogs Disc 1) are now handled automatically: "

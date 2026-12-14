@@ -4499,9 +4499,27 @@ def hdd_check_names(files: list[Path], local_root: Path, max_name: int = HDD_MAX
     return None
 
 
+def _hdd_writing():
+    """Marks an HDD write as running, so closing the app asks first (bman_switch.confirm_close)."""
+    try:
+        import bman_switch
+        return bman_switch.hdd_writing()
+    except Exception:
+        import contextlib
+        return contextlib.nullcontext()
+
+
 def hdd_upload_tree(cfg: HddConfig, local_root: Path, remote_root: str,
                     progress_callback=None, cancel_event=None,
                     include_roots: list[Path] | None = None) -> tuple[bool, str]:
+    with _hdd_writing():
+        return _hdd_upload_tree(cfg, local_root, remote_root, progress_callback=progress_callback,
+                                cancel_event=cancel_event, include_roots=include_roots)
+
+
+def _hdd_upload_tree(cfg: HddConfig, local_root: Path, remote_root: str,
+                     progress_callback=None, cancel_event=None,
+                     include_roots: list[Path] | None = None) -> tuple[bool, str]:
     if not local_root.exists():
         return False, f"Nothing to upload - {local_root.name} is missing."
 

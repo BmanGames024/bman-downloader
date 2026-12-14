@@ -36,7 +36,36 @@ _STATE = {
     "next": None,
     "current": None,       # mode of the app in the window now
     "background": {},      # mode -> (old window, its busy download rows) still finishing work
+    "hdd_writes": 0,       # HDD uploads writing to the drive right now (any app, any window)
 }
+_HDD_WRITES_LOCK = threading.Lock()
+
+
+# ----------------------------------------------------------------------------- HDD writes
+
+class _HddWriting:
+    """`with bman_switch.hdd_writing():` around anything that writes to the HDD.
+
+    Kept here rather than in bman_core because this module is never unloaded, so the
+    count stays right when an app is switched away while its upload finishes."""
+
+    def __enter__(self):
+        with _HDD_WRITES_LOCK:
+            _STATE["hdd_writes"] += 1
+        return self
+
+    def __exit__(self, *exc):
+        with _HDD_WRITES_LOCK:
+            _STATE["hdd_writes"] = max(0, _STATE["hdd_writes"] - 1)
+        return False
+
+
+def hdd_writing() -> _HddWriting:
+    return _HddWriting()
+
+
+def hdd_write_active() -> bool:
+    return _STATE["hdd_writes"] > 0
 
 
 # ----------------------------------------------------------------------------- called from the apps
@@ -60,6 +89,8 @@ def available(mode: str) -> bool:
 
 def busy_reason(window) -> str | None:
     """Why the app in this window can't be closed right now, or None."""
+    if hdd_write_active():
+        return "a game is being copied to the Xbox 360 hard drive"
     try:
         queue = getattr(window, "download_queue", None)
         if queue is not None and not queue.empty():
@@ -78,6 +109,8 @@ def busy_reason(window) -> str | None:
     stack = [window]
     while stack:
         widget = stack.pop()
+        if widget is not window and getattr(widget, "is_uploading", False):
+            return "a game on the Downloads tab is still uploading"
         if widget is not window and getattr(widget, "is_working", False):
             return "a game on the Downloads tab is still being worked on"
         try:
@@ -91,7 +124,8 @@ def _working_rows(window) -> list:
     rows, stack = [], [window]
     while stack:
         widget = stack.pop()
-        if widget is not window and getattr(widget, "is_working", False):
+        if widget is not window and (getattr(widget, "is_working", False)
+                                     or getattr(widget, "is_uploading", False)):
             rows.append(widget)
         try:
             stack.extend(widget.winfo_children())
@@ -122,11 +156,58 @@ def background_reason(mode: str) -> str | None:
         reason = "an extraction / conversion / upload is still finishing"
     if reason is None and getattr(window, "_bulk_running", False):
         reason = "a bulk action is finishing the game it was on"
-    if reason is None and any(getattr(row, "is_working", False) for row in rows):
+    if reason is None and any(getattr(row, "is_working", False)
+                              or getattr(row, "is_uploading", False) for row in rows):
         reason = "a game on the Downloads tab is still being worked on"
     if reason is None:
         _STATE["background"].pop(mode, None)     # all done - let the old window go
     return reason
+
+
+def close_reason(window) -> str | None:
+    """Why closing this window now would cut off work, or None if it can close quietly.
+
+    Covers the app in the window and work an app switched away from is still finishing."""
+    reason = busy_reason(window)
+    if reason:
+        return reason
+    current = _STATE.get("current")
+    for mode, spec in MODES.items():
+        if mode == current:
+            continue
+        left = background_reason(mode)
+        if left:
+            return f"{spec['label']} is still finishing in the background - {left}"
+    return None
+
+
+def confirm_close(window, confirm) -> bool:
+    """True if the window may close. confirm(title, text) -> bool asks the user.
+
+    Asks only while something is downloading, uploading or writing to the HDD."""
+    if getattr(window, "_close_prompt_open", False):
+        return False                       # the question is already on screen
+    reason = close_reason(window)
+    if not reason:
+        return True
+    if hdd_write_active():
+        risk = ("Closing cuts the copy off part-way: the game is left half-copied on the drive, "
+                "and stopping in the middle of a write can damage the drive's file table.")
+    else:
+        risk = ("Closing stops it part-way. Downloads start over when you queue them again, and "
+                "a half-finished upload has to be sent again.")
+    message = f"The app is still working - {reason}.\n\n{risk}\n\nClose anyway?"
+    window._close_prompt_open = True
+    try:
+        return bool(confirm("Are you sure you want to close?", message))
+    except Exception as exc:
+        print(f"Close confirmation failed: {exc}")
+        return False
+    finally:
+        try:
+            window._close_prompt_open = False
+        except Exception:
+            pass
 
 
 def _say(notify, title: str, message: str) -> None:
