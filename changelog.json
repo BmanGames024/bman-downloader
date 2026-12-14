@@ -1,0 +1,28 @@
+{
+  "1.94": [
+    "Sorry for the spam of update, fixing a bunch of things from community feedback from a new community using the app"
+    "Removed the 'download the next game while the current one extracts' setting - games now download one at a time, start to finish.",
+    "New setting: check downloads against archive.org's checksum to catch corrupt files and download them again (off by default, turn it on in Settings).",
+    "A download that fails now stops straight away instead of finishing the rest of the file first.",
+    "Fixed downloads that were cut short sometimes being kept as if they were complete.",
+    "FTP uploads now retry more times and check the whole file arrived on the console before counting it as uploaded.",
+    "Cancelling a download now stops it immediately.",
+    "Clicking in the console window no longer freezes the app.",
+    "What's New notes now come from GitHub, so the app opens without waiting on them."
+  ],
+  "1.93": [
+    "Added a confirm when closing the app if its downloading or extracting or uploading to ftp"
+  ],
+  "1.92": [
+    "Added this What's New window - it shows once after each update.",
+    "Install discs (like GTA V Disc 1 or Watch Dogs Disc 1) are now handled automatically: they're extracted and their title ID folder goes straight to Content\\0000000000000000, even if you picked GOD or XEX.",
+    "Multi-disc games converted to GOD now show which disc is which on the dashboard (e.g. \"Mass Effect 2 (Disc 2)\"), and use the corrected game name.",
+    "Games you swap discs in (like L.A. Noire or Lost Odyssey) are now always converted to GOD, so all their discs stay together on the console.",
+    "DLC installer discs converted to GOD are now labelled \"(DLC Installer)\" so they don't look like a second copy of the game."
+  ],
+  "1.91": [
+    "Specific title ID folders are now moved to the right place automatically.",
+    "Running from the .py files? The app can now update itself.",
+    "Fixed scrolling on laptops."
+  ]
+}

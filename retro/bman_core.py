@@ -21,6 +21,7 @@ from urllib.parse import quote, urljoin, urlparse
 import zipfile
 import itertools
 import shutil
+import atexit
 import queue
 import re
 from collections import OrderedDict
@@ -627,17 +628,47 @@ _LOG_FILE_HANDLE = None
 
 
 class _LogFileTee:
-    """Passes writes on to the original stream and also appends them to the log file."""
+    """Passes writes on to the original stream and also appends them to the log file.
+
+    The console gets its lines from a background thread, never from the caller: a
+    paused console (text being selected in a Windows console, Ctrl+S in a terminal)
+    then only holds up that thread, not the app. The log file is written straight away.
+    """
+
+    CONSOLE_BACKLOG = 5000      # lines kept for a paused console; beyond that only the file has them
 
     def __init__(self, original_stream):
         self.original_stream = original_stream
+        self._console_lines = None
+        if original_stream is not None:
+            self._console_lines = queue.Queue(maxsize=self.CONSOLE_BACKLOG)
+            threading.Thread(target=self._feed_console, name="console-log", daemon=True).start()
+            atexit.register(self._drain, 1.0)
 
-    def write(self, message):
-        if self.original_stream:
+    def _feed_console(self):
+        while True:
+            message = self._console_lines.get()
             try:
                 self.original_stream.write(message)
+                if self._console_lines.empty():
+                    self.original_stream.flush()
             except Exception:
                 pass
+            finally:
+                self._console_lines.task_done()
+
+    def _drain(self, timeout: float) -> None:
+        """At exit: give the console a moment to show the last lines (never hangs)."""
+        deadline = time.monotonic() + timeout
+        while self._console_lines.unfinished_tasks and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+    def write(self, message):
+        if message and self._console_lines is not None:
+            try:
+                self._console_lines.put_nowait(message)
+            except queue.Full:
+                pass            # console paused for a long time: the log file still gets it
         if message and _LOG_FILE_HANDLE is not None:
             with _LOG_FILE_LOCK:
                 try:
@@ -648,11 +679,7 @@ class _LogFileTee:
         return len(message) if message else 0
 
     def flush(self):
-        if self.original_stream:
-            try:
-                self.original_stream.flush()
-            except Exception:
-                pass
+        pass                    # the console thread flushes; waiting here could hang on a paused console
 
     def isatty(self):
         return False
@@ -704,6 +731,38 @@ def start_file_logging() -> Path | None:
     return LOG_FILE_PATH
 
 
+def _stop_console_pausing() -> None:
+    """Stop the console from pausing the app (the log queue above also guards against it).
+
+    Windows: QuickEdit mode pauses a program while text is selected in its console window.
+    Linux / Mac: Ctrl+S pauses a terminal until Ctrl+Q. Both are switched off while the app
+    runs and put back on exit. Does nothing when there is no console (the built exe)."""
+    if getattr(sys, "_bman_console_guarded", False):
+        return              # the main app and the Retro Downloader share one console
+    sys._bman_console_guarded = True
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.GetStdHandle(-10)                 # STD_INPUT_HANDLE
+            mode = ctypes.c_uint32()
+            if handle and kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                original = mode.value
+                kernel32.SetConsoleMode(handle, (original & ~0x0040) | 0x0080)  # QuickEdit off
+                atexit.register(lambda: kernel32.SetConsoleMode(handle, original))
+        elif sys.stdin is not None and sys.stdin.isatty():
+            import termios
+            fd = sys.stdin.fileno()
+            original = termios.tcgetattr(fd)
+            changed = termios.tcgetattr(fd)
+            changed[0] &= ~termios.IXON                         # Ctrl+S / Ctrl+Q flow control off
+            termios.tcsetattr(fd, termios.TCSANOW, changed)
+            atexit.register(lambda: termios.tcsetattr(fd, termios.TCSANOW, original))
+    except Exception:
+        pass                # never stop the app starting over this
+
+
+_stop_console_pausing()
 start_file_logging()
 
 UI_PUMP_MS = 60
@@ -2632,6 +2691,41 @@ ARCHIVE_METADATA_URL = "https://archive.org/metadata"
 
 _NODE_CACHE: dict = {}
 _NODE_CACHE_LOCK = threading.Lock()
+_MD5_CACHE: dict = {}       # identifier -> {file name in the item: md5}, from the same metadata
+
+
+def _collect_md5s(meta: dict) -> dict:
+    """{file name: md5} for every file archive.org lists a checksum for."""
+    found = {}
+    for f in (meta.get("files") or []) if isinstance(meta, dict) else []:
+        if isinstance(f, dict) and f.get("name") and f.get("md5"):
+            md5 = str(f["md5"]).strip().lower()
+            if len(md5) == 32:
+                found[str(f["name"])] = md5
+    return found
+
+
+class _ChecksumMismatch(DownloadError):
+    pass
+
+
+VERIFY_DOWNLOADS_KEY = "verify_downloads"    # settings.json: check each download's MD5 (default off)
+
+
+def verify_downloads_enabled() -> bool:
+    return bool(load_settings().get(VERIFY_DOWNLOADS_KEY, False))
+
+
+def _wait_or_cancel(seconds: float, *events) -> bool:
+    """Sleep up to `seconds`, waking early if any event is set. True if one was."""
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        if any(e is not None and e.is_set() for e in events):
+            return True
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        time.sleep(min(0.25, left))
 
 
 def _collect_nodes(meta: dict) -> list:
@@ -2904,7 +2998,10 @@ class Downloader:
                 session, f"{ARCHIVE_METADATA_URL}/{quote(identifier)}", timeout=30
             )
             if resp.status_code == 200:
-                nodes = _collect_nodes(resp.json())
+                meta = resp.json()
+                nodes = _collect_nodes(meta)
+                with _NODE_CACHE_LOCK:
+                    _MD5_CACHE[identifier] = _collect_md5s(meta)
                 ok = True
             else:
                 log_event(f"  metadata: HTTP {resp.status_code} for {identifier}")
@@ -3055,6 +3152,7 @@ class Downloader:
             log_event(f"    node: {host}")
 
         started = time.time()
+        abort = threading.Event()       # set when one connection gives up: the others stop too
         state = {"received": 0, "last_update": 0.0,
                  "mark_t": started, "mark_b": 0, "speed": 0.0}
         per_node: dict = {}
@@ -3084,12 +3182,21 @@ class Downloader:
                 progress_callback(*payload)
 
         def worker(worker_id: int):
+            try:
+                run_worker(worker_id)
+            except BaseException:
+                abort.set()
+                raise
+
+        def run_worker(worker_id: int):
             url_idx = worker_id
             handle = open(destination, "r+b", buffering=0)
             try:
                 while True:
                     if cancel_event and cancel_event.is_set():
                         raise DownloadError("Download cancelled.")
+                    if abort.is_set():
+                        return
                     try:
                         start, end = work.get_nowait()
                     except queue.Empty:
@@ -3099,6 +3206,8 @@ class Downloader:
                     attempt = 0
                     last_err = None
                     while offset <= end:
+                        if abort.is_set():
+                            return
                         if attempt >= self.max_retries:
                             raise DownloadError(
                                 f"range {start}-{end} failed after {attempt} attempts: {last_err}"
@@ -3122,6 +3231,9 @@ class Downloader:
                                 if cancel_event and cancel_event.is_set():
                                     resp.close()
                                     raise DownloadError("Download cancelled.")
+                                if abort.is_set():
+                                    resp.close()
+                                    return
                                 if not chunk:
                                     continue
                                 handle.seek(offset)
@@ -3139,7 +3251,10 @@ class Downloader:
                             sleep_for = min(self.retry_backoff_base * (2 ** (attempt - 1)), 30.0)
                             log_event(f"  chunk {start}: retry {attempt}/{self.max_retries} "
                                       f"from byte {offset} in {sleep_for:.1f}s - {exc}")
-                            time.sleep(sleep_for)
+                            if _wait_or_cancel(sleep_for, cancel_event, abort):
+                                if cancel_event and cancel_event.is_set():
+                                    raise DownloadError("Download cancelled.")
+                                return
                         finally:
                             self._release_session(session, healthy=ok)
             finally:
@@ -3201,6 +3316,11 @@ class Downloader:
                             speed = (received / (1024 ** 2)) / elapsed
                             progress_callback(received, total, speed)
                         last_update = now
+            if total and received != total:
+                # The connection closed early (or sent too much) without an error:
+                # never let a cut-off file count as downloaded.
+                raise _TransientDownloadError(
+                    f"got {format_size(received)} of {format_size(total)} - the connection ended early")
             stream_ok = True
         except OSError as exc:
             raise DownloadError(f"Could not write {destination}: {exc}") from exc
@@ -3212,6 +3332,47 @@ class Downloader:
         log_event(f"  DONE: {format_size(received)} in {elapsed:.0f}s - average {speed:.2f} MB/s (single connection)")
         if progress_callback:
             progress_callback(received, total, speed, final=True)
+
+    def _expected_md5(self, entry) -> str:
+        identifier = entry.archive_identifier or ""
+        with _NODE_CACHE_LOCK:
+            return (_MD5_CACHE.get(identifier) or {}).get(entry.name, "")
+
+    def _verify_part(self, entry, part: Path, progress_callback=None, cancel_event=None) -> None:
+        """Check a finished download against archive.org's MD5. Raises _ChecksumMismatch."""
+        if not verify_downloads_enabled():
+            return
+        expected = self._expected_md5(entry)
+        if not expected:
+            log_event("  checksum: archive.org lists none for this file - not checked.")
+            return
+        total = part.stat().st_size
+        try:
+            digest = hashlib.md5(usedforsecurity=False)
+        except TypeError:
+            digest = hashlib.md5()
+        buffer = bytearray(8 * 1024 * 1024)
+        view = memoryview(buffer)
+        done, last_update, started = 0, 0.0, time.time()
+        with open(part, "rb", buffering=0) as handle:
+            while True:
+                if cancel_event and cancel_event.is_set():
+                    raise DownloadError("Download cancelled.")
+                n = handle.readinto(buffer)
+                if not n:
+                    break
+                digest.update(view[:n])
+                done += n
+                now = time.time()
+                if progress_callback and now - last_update >= 0.2:
+                    last_update = now
+                    progress_callback(done, total, 0.0, verifying=True)
+        elapsed = time.time() - started
+        actual = digest.hexdigest()
+        if actual != expected:
+            raise _ChecksumMismatch(
+                f"checksum MISMATCH for {Path(entry.name).name} (expected {expected}, got {actual})")
+        log_event(f"  checksum OK ({actual}) - checked in {elapsed:.1f}s")
 
     def fetch(self, entry: Files, destination_dir: Path, progress_callback=None, cancel_event=None) -> Path:
         destination_dir.mkdir(parents=True, exist_ok=True)
@@ -3253,8 +3414,24 @@ class Downloader:
         part = partial_download_path(destination.name, destination_dir)
         part.parent.mkdir(parents=True, exist_ok=True)
         try:
-            return self._fetch_to(entry, part, destination, candidates, resolved_url, total,
-                                  supports_ranges, progress_callback, cancel_event)
+            try:
+                return self._fetch_to(entry, part, destination, candidates, resolved_url, total,
+                                      supports_ranges, progress_callback, cancel_event)
+            except _ChecksumMismatch as exc:
+                part.unlink(missing_ok=True)
+                log_event(f"  {exc} - downloading it again.")
+                try:
+                    return self._fetch_to(entry, part, destination, candidates, resolved_url, total,
+                                          supports_ranges, progress_callback, cancel_event)
+                except _ChecksumMismatch:
+                    part.unlink(missing_ok=True)
+                    raise DownloadError(
+                        f"{Path(entry.name).name} downloaded twice but doesn't match archive.org's checksum "
+                        "either time, so it was not kept. Try again later, or turn off "
+                        "\"Check downloads\" in Settings to keep it anyway.") from None
+        except DownloadError:
+            part.unlink(missing_ok=True)       # cancelled or failed: a part file is never resumed
+            raise
         finally:
             # The folder only exists while something is downloading.
             _remove_partial_dir_if_empty(part.parent)
@@ -3270,6 +3447,7 @@ class Downloader:
                 log_event(f"  node check took {check_elapsed:.1f}s "
                           f"({len(live)}/{len(node_urls)} nodes answered)")
             self._fetch_parallel(live, part, total, progress_callback, cancel_event)
+            self._verify_part(entry, part, progress_callback, cancel_event)
             _retry_os(lambda: os.replace(part, destination))
             return destination
 
@@ -3291,7 +3469,7 @@ class Downloader:
                 self._release_session(archive_session, healthy=False)
                 last_err = exc
                 log_event(f"  retry {attempt + 1}/{self.max_retries} - {exc}")
-                time.sleep(self.retry_backoff_base * (2 ** attempt))
+                _wait_or_cancel(min(self.retry_backoff_base * (2 ** attempt), 30.0), cancel_event)
                 continue
 
             if response.status_code != 200:
@@ -3302,11 +3480,12 @@ class Downloader:
                     log_event(f"  HTTP {response.status_code} - not retryable, giving up")
                     raise last_err
                 log_event(f"  retry {attempt + 1}/{self.max_retries} - HTTP {response.status_code}")
-                time.sleep(self.retry_backoff_base * (2 ** attempt))
+                _wait_or_cancel(min(self.retry_backoff_base * (2 ** attempt), 30.0), cancel_event)
                 continue
 
             try:
                 self._fetch_single_stream(archive_session, response, part, total, progress_callback, cancel_event)
+                self._verify_part(entry, part, progress_callback, cancel_event)
                 _retry_os(lambda: os.replace(part, destination))
                 return destination
             except DownloadError:
@@ -3314,7 +3493,8 @@ class Downloader:
                 raise
             except Exception as exc:
                 last_err = exc
-                time.sleep(self.retry_backoff_base * (2 ** attempt))
+                log_event(f"  retry {attempt + 1}/{self.max_retries} - {exc}")
+                _wait_or_cancel(min(self.retry_backoff_base * (2 ** attempt), 30.0), cancel_event)
 
         part.unlink(missing_ok=True)
         raise DownloadError(f"Request failed for {entry.name} after {self.max_retries} attempts: {last_err}")

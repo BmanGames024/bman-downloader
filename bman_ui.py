@@ -28,6 +28,7 @@ from bman_core import (
     DEFAULT_FTP_PARALLEL, DEFAULT_FTP_PORT, DEFAULT_FTP_TIMEOUT, DEFAULT_HDD_PARALLEL,
     DOWNLOAD_DIR, clean_incomplete_downloads, display_name,
     DELETE_AFTER_UPLOAD_KEY, delete_after_upload_enabled, delete_local_copies,
+    VERIFY_DOWNLOADS_KEY, verify_downloads_enabled,
     DOWNLOAD_SETTINGS, DownloadSetting, Downloader, EXTRACT_DIR, FATX_IMPORT_ERROR,
     FTP_STATE, Files, FtpConfig, GameCollection, HDD_COMMON_PATHS, HDD_COMMON_PATHS_NORMAL,
     HDD_LOCK, HDD_SUPPORTED, HDD_UNSUPPORTED_REASON,
@@ -41,7 +42,7 @@ from bman_core import (
     UPLOAD_KIND_LABELS, _BULK_STATUS_SLOT, _HOVER_FACTOR, _drain_ui_pending,
     _has_iso, _shade, _write_archive_credentials, accent_fg, accent_hover,
     analyze_upload_target, apply_download_settings, apply_update, bulk_convert_iso,
-    check_for_update, cleanup_update_leftovers, mark_whats_new_seen, remember_update_notes, whats_new,
+    check_for_update, cleanup_update_leftovers, mark_whats_new_seen, remember_update_notes, whats_new_build, whats_new_check,
     is_install_disc_name, is_multi_disc_play_name, conversion_mode_for, is_dlc_disc_name,
     LOG_VIEW_MAX_LINES,
     can_update_from_source, install_source_update, relaunch_from_source, community_can_share, community_entry_stamp,
@@ -2361,11 +2362,8 @@ def build_game_rows(parent, labels, button_text: str = "", on_button=None, scrol
                        on_button=handler, grid_row=start // step, scroll=scroll)
 
 
-DOWNLOAD_AHEAD_KEY = "download_ahead"    # settings.json: download the next game while this one converts/uploads
-
-
 from bman_settings import (  # noqa: E402 - Downloads tab sizes, see bman_settings.py
-    DOWNLOAD_AHEAD_LIMIT, DOWNLOAD_QUEUE_ROWS, DOWNLOAD_PAGE_SIZE, DOWNLOAD_ROW_SLACK, CATALOG_PAGE_SIZE,
+    DOWNLOAD_QUEUE_ROWS, DOWNLOAD_PAGE_SIZE, DOWNLOAD_ROW_SLACK, CATALOG_PAGE_SIZE,
 )
 
 
@@ -3149,21 +3147,24 @@ class ArchiveGUI(ctk.CTk):
         self._pending_update = None
         self._update_checking = False
         self._update_installing = False
+        self._whats_new = []
         try:
             # Read before anything this run saves settings (a fresh install has none yet).
-            self._whats_new = whats_new()
-            if not self._whats_new:
+            whats_new_pending = whats_new_check()
+            if whats_new_pending is None:
                 mark_whats_new_seen()
+            else:
+                # The notes come from GitHub: fetch them in the background so a slow
+                # connection never holds up the window opening.
+                threading.Thread(target=self._load_whats_new, args=(whats_new_pending,),
+                                 daemon=True).start()
         except Exception as exc:
             log_event(f"What's New check failed: {exc}")
-            self._whats_new = []
         self._last_input = 0.0          # when the mouse or keyboard was last used (time.monotonic)
         self._queue_start_lock = threading.Lock()
         # Downloading and the work after it (extract / convert / upload) are two
-        # stages. Each handles one game at a time; the "download ahead" setting
-        # decides whether the next download may start while the stage after it
-        # is still busy with an earlier game.
-        self.download_ahead = bool(load_settings().get(DOWNLOAD_AHEAD_KEY, False))
+        # stages, one game at a time: the next download only starts once the
+        # stage after it has completely finished the game before.
         self._dl_thread_running = False
         self._post_queue = queue.Queue()
         self._post_cond = threading.Condition()
@@ -3300,8 +3301,6 @@ class ArchiveGUI(ctk.CTk):
         self.bind_all("<Control-a>", self._on_select_all_key)
         self.bind_all("<Control-A>", self._on_select_all_key)
 
-        if self._whats_new:
-            self.after(1000, self._show_whats_new)
         self.after(1500, lambda: self._start_update_check(manual=False))
         self.after(900, lambda: self._start_ftp_check(manual=False))
         self.after(1200, lambda: self._start_hdd_check(manual=False))
@@ -4919,28 +4918,15 @@ class ArchiveGUI(ctk.CTk):
                     self._finish_job(job)
 
     def _wait_for_download_turn(self, job) -> None:
-        """Hold the next download back until it is allowed to start.
-
-        Setting off: one game at a time, start to finish - wait until the game
-        before it has been extracted, converted and uploaded.
-        Setting on: start straight away, unless DOWNLOAD_AHEAD_LIMIT finished
-        downloads are already waiting for their turn.
-        """
+        """Hold the next download back until the game before it has fully finished
+        (downloaded, then processed) - one game at a time, start to finish."""
         with self._post_cond:
-            while not job.cancel_event.is_set():
-                if self.download_ahead:
-                    if self._post_pending <= DOWNLOAD_AHEAD_LIMIT:
-                        return
-                elif self._post_pending == 0:
-                    return
+            while not job.cancel_event.is_set() and self._post_pending > 0:
                 self._post_cond.wait(0.5)
 
     def _hand_to_processing(self, job, dest) -> None:
         with self._post_cond:
-            ahead = self._post_pending
             self._post_pending += 1
-        if ahead and not job.cancel_event.is_set():
-            post_ui(lambda d=job.row: d.update_status("Downloaded - waiting for its turn..."))
         self._post_queue.put((job, dest))
         if self._post_thread is None:
             self._post_thread = threading.Thread(target=self._process_downloaded_jobs, daemon=True)
@@ -5012,8 +4998,11 @@ class ArchiveGUI(ctk.CTk):
         try:
             dl_slot = ("dl-progress", id(dl_item))
 
-            def prog_cb(received, total, speed, final=False):
-                if total and total > 0:
+            def prog_cb(received, total, speed, final=False, verifying=False):
+                if verifying:
+                    pct = int(min(received / max(total, 1) * 100, 100))
+                    text = f"Checking file {pct}%"
+                elif total and total > 0:
                     pct = int(min(received / total * 100, 100))
                     text = f"{pct}% | {speed:.2f} MB/s"
                 else:
@@ -6944,15 +6933,6 @@ class ArchiveGUI(ctk.CTk):
             justify="left",
         ).pack(anchor="w", pady=(0, 12))
 
-        self.download_ahead_var = ctk.BooleanVar(value=self.download_ahead)
-        self.download_ahead_check = ctk.CTkCheckBox(
-            self.settings_view,
-            text="Download the next game while the current one extracts, converts or uploads",
-            variable=self.download_ahead_var, checkbox_width=18, checkbox_height=18,
-            command=self.on_download_ahead_toggle,
-        )
-        self.download_ahead_check.pack(anchor="w")
-
         self.delete_after_upload_var = ctk.BooleanVar(value=delete_after_upload_enabled())
         self.delete_after_upload_check = ctk.CTkCheckBox(
             self.settings_view,
@@ -6962,6 +6942,16 @@ class ArchiveGUI(ctk.CTk):
             command=self.on_delete_after_upload_toggle,
         )
         self.delete_after_upload_check.pack(anchor="w", pady=(6, 0))
+
+        self.verify_downloads_var = ctk.BooleanVar(value=verify_downloads_enabled())
+        self.verify_downloads_check = ctk.CTkCheckBox(
+            self.settings_view,
+            text=("Check downloads against archive.org's checksum (catches corrupt files; "
+                  "adds a few seconds per game, longer on a hard drive)"),
+            variable=self.verify_downloads_var, checkbox_width=18, checkbox_height=18,
+            command=self.on_verify_downloads_toggle,
+        )
+        self.verify_downloads_check.pack(anchor="w", pady=(6, 0))
         
         knobs = ctk.CTkFrame(self.settings_view, fg_color="transparent")
         knobs.pack(anchor="w", fill="x")
@@ -7898,10 +7888,12 @@ class ArchiveGUI(ctk.CTk):
     def _update_setting_label(self, spec: DownloadSetting, value):
         self.setting_value_lbls[spec.key].configure(text=self._format_setting(spec, value))
 
-    def _set_download_ahead(self, on: bool) -> None:
-        with self._post_cond:
-            self.download_ahead = on
-            self._post_cond.notify_all()      # a download held back by the old value can go now
+    def on_verify_downloads_toggle(self):
+        on = bool(self.verify_downloads_var.get())
+        data = load_settings()
+        data[VERIFY_DOWNLOADS_KEY] = on
+        save_settings(data)
+        log_event("Check downloads against archive.org's checksum: " + ("ON." if on else "OFF."))
 
     def on_delete_after_upload_toggle(self):
         on = bool(self.delete_after_upload_var.get())
@@ -7910,22 +7902,6 @@ class ArchiveGUI(ctk.CTk):
         save_settings(data)
         log_event("Delete after upload: " + (
             "ON - games are deleted from this PC once they upload successfully." if on else "OFF."))
-
-    def on_download_ahead_toggle(self):
-        on = bool(self.download_ahead_var.get())
-        data = load_settings()
-        data[DOWNLOAD_AHEAD_KEY] = on
-        save_settings(data)
-        self._set_download_ahead(on)
-
-        if on:
-            note = ("Saved - the next queued game now downloads while the current one is "
-                    "extracting, converting or uploading.")
-        else:
-            note = "Saved - each queued game now finishes completely before the next one downloads."
-            if self.is_downloading:
-                note += " Anything already downloading or downloaded carries on."
-        self.settings_status_lbl.configure(text=note, text_color="green")
 
     def _on_setting_slider(self, spec: DownloadSetting, raw_value):
         value = normalize_setting(spec, raw_value)
@@ -7974,9 +7950,10 @@ class ArchiveGUI(ctk.CTk):
             self.setting_sliders[spec.key].set(spec.default)
             self._update_setting_label(spec, spec.default)
 
-        data[DOWNLOAD_AHEAD_KEY] = False
-        self.download_ahead_var.set(False)
-        self._set_download_ahead(False)
+        data.pop("download_ahead", None)     # old setting, no longer used
+
+        data[VERIFY_DOWNLOADS_KEY] = False
+        self.verify_downloads_var.set(False)
 
         data[DELETE_AFTER_UPLOAD_KEY] = False
         self.delete_after_upload_var.set(False)
@@ -7985,6 +7962,18 @@ class ArchiveGUI(ctk.CTk):
         if self.downloader:
             apply_download_settings(self.downloader)
         self.settings_status_lbl.configure(text="All download settings restored to their defaults.", text_color="green")
+
+    def _load_whats_new(self, pending: dict) -> None:
+        try:
+            releases = whats_new_build(pending)
+        except Exception as exc:
+            log_event(f"What's New check failed: {exc}")
+            return
+
+        def ready():
+            self._whats_new = releases
+            self.after(1000, self._show_whats_new)
+        post_ui(ready)
 
     def _show_whats_new(self, tries: int = 0):
         """The once-per-update What's New popup. Waits while the API key prompt is up."""

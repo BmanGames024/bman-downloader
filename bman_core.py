@@ -27,6 +27,7 @@ from urllib.parse import quote, urljoin, urlparse
 import zipfile
 import itertools
 import shutil
+import atexit
 import queue
 import random
 import contextlib
@@ -55,7 +56,7 @@ except Exception as _fatx_exc:
 # onefile build, __file__ and sys.executable point into the temporary unpack
 # folder, while sys.argv[0] is the actual BmanDownloader.exe the user ran.
 from bman_settings import (  # noqa: F401  - settings for the coder, see bman_settings.py
-    APP_VERSION, CHANGELOG, LOG_VIEW_MAX_LINES, UPDATE_MANIFEST_URL, MIN_UPDATE_BYTES, UPDATE_DOWNLOAD_ATTEMPTS,
+    APP_VERSION, CHANGELOG_URL, CHANGELOG_FILE, CHANGELOG_TIMEOUT, LOG_VIEW_MAX_LINES, UPDATE_MANIFEST_URL, MIN_UPDATE_BYTES, UPDATE_DOWNLOAD_ATTEMPTS,
     SOURCE_UPDATE_REPO, MIN_SOURCE_UPDATE_BYTES,
     ARCHIVE_SOURCES, CONTENT_SOURCES, OG_XBOX_SOURCES, INDIE_SOURCE, INDIE_TITLE_ID,
     INDIE_CONTENT_TYPE, WALLPAPER_SOURCE, EXCLUDED_EXTENSIONS, ARCHIVE_BASE_URL,
@@ -65,6 +66,7 @@ from bman_settings import (  # noqa: F401  - settings for the coder, see bman_se
     DEFAULT_MIN_SEGMENT_MB, DEFAULT_SEGMENT_MIN_FILE_MB, DEFAULT_MAX_RETRIES,
     DEFAULT_RETRY_BACKOFF, DEFAULT_FTP_PORT, DEFAULT_FTP_USER, DEFAULT_FTP_PASS,
     DEFAULT_FTP_TIMEOUT, DEFAULT_FTP_PARALLEL, MAX_FTP_PARALLEL, FTP_BLOCK_SIZE,
+    FTP_UPLOAD_ATTEMPTS, FTP_RETRY_PAUSE,
     FTP_SOCKET_BUFFER, FTP_PASSIVE_CONNECT_TIMEOUT, FTP_FALLBACK_DRIVE,
     FORCE_TITLE_ID_TO_CONTENT, FORCED_CONTENT_SUBPATH, CONTENT_SCAN_DEPTH, DEFAULT_HDD_PARALLEL,
     FORCE_INSTALL_DISC_EXTRACT, INSTALL_DISC_FILES, FORCE_DLC_DISC_EXTRACT, DLC_DISC_FILES,
@@ -1407,17 +1409,47 @@ _LOG_FILE_HANDLE = None
 
 
 class _LogFileTee:
-    """Passes writes on to the original stream and also appends them to the log file."""
+    """Passes writes on to the original stream and also appends them to the log file.
+
+    The console gets its lines from a background thread, never from the caller: a
+    paused console (text being selected in a Windows console, Ctrl+S in a terminal)
+    then only holds up that thread, not the app. The log file is written straight away.
+    """
+
+    CONSOLE_BACKLOG = 5000      # lines kept for a paused console; beyond that only the file has them
 
     def __init__(self, original_stream):
         self.original_stream = original_stream
+        self._console_lines = None
+        if original_stream is not None:
+            self._console_lines = queue.Queue(maxsize=self.CONSOLE_BACKLOG)
+            threading.Thread(target=self._feed_console, name="console-log", daemon=True).start()
+            atexit.register(self._drain, 1.0)
 
-    def write(self, message):
-        if self.original_stream:
+    def _feed_console(self):
+        while True:
+            message = self._console_lines.get()
             try:
                 self.original_stream.write(message)
+                if self._console_lines.empty():
+                    self.original_stream.flush()
             except Exception:
                 pass
+            finally:
+                self._console_lines.task_done()
+
+    def _drain(self, timeout: float) -> None:
+        """At exit: give the console a moment to show the last lines (never hangs)."""
+        deadline = time.monotonic() + timeout
+        while self._console_lines.unfinished_tasks and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+    def write(self, message):
+        if message and self._console_lines is not None:
+            try:
+                self._console_lines.put_nowait(message)
+            except queue.Full:
+                pass            # console paused for a long time: the log file still gets it
         if message and _LOG_FILE_HANDLE is not None:
             with _LOG_FILE_LOCK:
                 try:
@@ -1428,11 +1460,7 @@ class _LogFileTee:
         return len(message) if message else 0
 
     def flush(self):
-        if self.original_stream:
-            try:
-                self.original_stream.flush()
-            except Exception:
-                pass
+        pass                    # the console thread flushes; waiting here could hang on a paused console
 
     def isatty(self):
         return False
@@ -1484,6 +1512,38 @@ def start_file_logging() -> Path | None:
     return LOG_FILE_PATH
 
 
+def _stop_console_pausing() -> None:
+    """Stop the console from pausing the app (the log queue above also guards against it).
+
+    Windows: QuickEdit mode pauses a program while text is selected in its console window.
+    Linux / Mac: Ctrl+S pauses a terminal until Ctrl+Q. Both are switched off while the app
+    runs and put back on exit. Does nothing when there is no console (the built exe)."""
+    if getattr(sys, "_bman_console_guarded", False):
+        return              # the main app and the Retro Downloader share one console
+    sys._bman_console_guarded = True
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.GetStdHandle(-10)                 # STD_INPUT_HANDLE
+            mode = ctypes.c_uint32()
+            if handle and kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                original = mode.value
+                kernel32.SetConsoleMode(handle, (original & ~0x0040) | 0x0080)  # QuickEdit off
+                atexit.register(lambda: kernel32.SetConsoleMode(handle, original))
+        elif sys.stdin is not None and sys.stdin.isatty():
+            import termios
+            fd = sys.stdin.fileno()
+            original = termios.tcgetattr(fd)
+            changed = termios.tcgetattr(fd)
+            changed[0] &= ~termios.IXON                         # Ctrl+S / Ctrl+Q flow control off
+            termios.tcsetattr(fd, termios.TCSANOW, changed)
+            atexit.register(lambda: termios.tcsetattr(fd, termios.TCSANOW, original))
+    except Exception:
+        pass                # never stop the app starting over this
+
+
+_stop_console_pausing()
 start_file_logging()
 
 
@@ -3249,6 +3309,14 @@ def ftp_store_file(ftp: ftplib.FTP, local_path: Path, remote_name: str,
                 on_bytes(len(block))
         ftp.storbinary(f"STOR {remote_name}", handle, blocksize=FTP_BLOCK_SIZE, callback=callback)
 
+def ftp_remote_size(ftp: ftplib.FTP, remote_name: str) -> int | None:
+    """Size of a file on the console, or None if the server can't say (no SIZE command)."""
+    try:
+        size = ftp.size(remote_name)
+    except (ftplib.error_perm, ftplib.error_reply, ftplib.error_temp):
+        return None
+    return size if isinstance(size, int) else None
+
 def ftp_collect_files(root: Path, include_roots: list[Path] | None = None) -> list[Path]:
     sources = [p for p in (include_roots or []) if p is not None] or [root]
     files = []
@@ -3377,7 +3445,7 @@ def ftp_upload_tree(cfg: FtpConfig, local_root: Path, remote_root: str,
                          f"Uploading via FTP {pct}% | {speed:.2f} MB/s{suffix}",
                          f"FTP {index}/{len(files)}: {relative.as_posix()}")
 
-                for attempt in range(2):
+                for attempt in range(FTP_UPLOAD_ATTEMPTS):
                     try:
                         if current_remote_dir != target_dir:
                             with mkdir_lock:
@@ -3390,6 +3458,19 @@ def ftp_upload_tree(cfg: FtpConfig, local_root: Path, remote_root: str,
                              f"FTP {index}/{len(files)}: {relative.as_posix()} ({format_size(file_size)})")
                         ftp_store_file(ftp, local_file, remote_parts[-1],
                                        on_bytes=on_bytes, cancel_event=cancel_event)
+                        # Make sure the whole file arrived before it counts as uploaded
+                        # (and before "delete after upload" can remove the local copy).
+                        remote_size = ftp_remote_size(ftp, remote_parts[-1])
+                        if remote_size is None:
+                            with lock:
+                                first = not shared.get("no_size_logged")
+                                shared["no_size_logged"] = True
+                            if first:
+                                log_event("  FTP: the console doesn't report file sizes - "
+                                          "uploads can't be double-checked.")
+                        elif remote_size != file_size:
+                            raise OSError(f"the console has {format_size(remote_size)} of "
+                                          f"{format_size(file_size)} - the upload was cut short")
                         with lock:
                             shared["uploaded"] += 1
                         break
@@ -3402,14 +3483,22 @@ def ftp_upload_tree(cfg: FtpConfig, local_root: Path, remote_root: str,
                             shared["sent"] -= file_sent
                         file_sent = 0
                         reason = str(exc).strip() or type(exc).__name__
-                        if attempt == 1:
-                            record_error(f"Upload failed on {relative.as_posix()}: {reason}")
+                        if attempt == FTP_UPLOAD_ATTEMPTS - 1:
+                            record_error(f"Upload failed on {relative.as_posix()} after "
+                                         f"{FTP_UPLOAD_ATTEMPTS} tries: {reason}")
                             return
-                        log_event(f"  FTP retry on {relative.as_posix()} - {reason}")
+                        pause = FTP_RETRY_PAUSE * (2 ** attempt)
+                        log_event(f"  FTP retry {attempt + 1}/{FTP_UPLOAD_ATTEMPTS - 1} on "
+                                  f"{relative.as_posix()} in {pause}s - {reason}")
                         try:
                             ftp.close()
                         except Exception:
                             pass
+                        deadline = time.monotonic() + pause
+                        while time.monotonic() < deadline:
+                            if should_stop():
+                                return
+                            time.sleep(0.25)
                         current_remote_dir = None
                         try:
                             ftp = ftp_connect(cfg)
@@ -6699,7 +6788,7 @@ def _is_existing_install() -> bool:
 
 
 def remember_update_notes(manifest: dict | None) -> None:
-    """Keep version.json's notes for the update just installed, in case CHANGELOG has no entry for it."""
+    """Keep version.json's notes for the update just installed, in case changelog.json has no entry for it."""
     if not manifest:
         return
     version = str(manifest.get("version") or "").strip()
@@ -6708,41 +6797,90 @@ def remember_update_notes(manifest: dict | None) -> None:
         update_settings(**{UPDATE_NOTES_KEY: {"version": version, "notes": notes}})
 
 
-def whats_new() -> list[tuple[str, list[str]]]:
-    """[(version, [change, ...]), ...] newest first, if this is the first start after an
-    update; [] otherwise (already shown, fresh install, or a downgrade).
+def _clean_changelog(data) -> dict:
+    """{version: [change, ...]} from changelog.json's contents; {} if it isn't that shape."""
+    if not isinstance(data, dict):
+        return {}
+    cleaned = {}
+    for version, changes in data.items():
+        items = [changes] if isinstance(changes, str) else changes
+        if not isinstance(items, (list, tuple)):
+            continue
+        items = [str(item).strip() for item in items if str(item).strip()]
+        if items:
+            cleaned[str(version).strip()] = items
+    return cleaned
 
-    Only reads. Call mark_whats_new_seen() once the popup is actually on screen, so an
-    update that restarts the app before it shows doesn't lose it."""
+
+def load_changelog() -> dict:
+    """What changed in each version: changelog.json from GitHub, else the local copy, else {}."""
+    session = None
+    try:
+        session = curl_cffi_requests.Session(impersonate="chrome124")
+        resp = session.get(CHANGELOG_URL, timeout=CHANGELOG_TIMEOUT)
+        if resp.status_code == 200:
+            found = _clean_changelog(resp.json())
+            if found:
+                return found
+        log_event(f"Changelog download: HTTP {resp.status_code} - using the local copy.")
+    except Exception as exc:
+        log_event(f"Changelog download failed ({exc}) - using the local copy.")
+    finally:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+    for path in (RUN_DIR / CHANGELOG_FILE, resource_path(CHANGELOG_FILE)):
+        try:
+            found = _clean_changelog(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+        if found:
+            return found
+    return {}
+
+
+def whats_new_check() -> dict | None:
+    """Quick, no network: is this the first start after an update?
+
+    None if there is nothing to show (already shown, fresh install, or a downgrade);
+    otherwise what whats_new_build() needs. Call it before anything this run saves
+    settings, since a fresh install is told apart by having none yet."""
     settings = load_settings()
     previous = str(settings.get(LAST_RUN_VERSION_KEY) or "").strip()
     current = parse_version(APP_VERSION)
     if previous:
         if parse_version(previous) >= current:
-            return []
+            return None
         since = parse_version(previous)
     elif _is_existing_install():
         since = None            # updated from a version that didn't track this: show just this one
     else:
-        return []               # brand-new install: nothing "changed"
+        return None             # brand-new install: nothing "changed"
+    return {"since": since, "saved_notes": settings.get(UPDATE_NOTES_KEY)}
 
+
+def whats_new_build(check: dict) -> list[tuple[str, list[str]]]:
+    """[(version, [change, ...]), ...] newest first, for a whats_new_check() result.
+
+    Downloads changelog.json from GitHub, so run it off the UI thread."""
+    since = check.get("since")
+    current = parse_version(APP_VERSION)
     found = []
-    for version, changes in (CHANGELOG or {}).items():
+    for version, items in load_changelog().items():
         v = parse_version(version)
         if v > current:
             continue            # notes written ahead for a release that isn't out yet
         if (since is None and v != current) or (since is not None and v <= since):
             continue
-        items = [changes] if isinstance(changes, str) else list(changes or ())
-        items = [str(item).strip() for item in items if str(item).strip()]
-        if items:
-            found.append((version, items))
+        found.append((version, items))
     found.sort(key=lambda pair: parse_version(pair[0]), reverse=True)
 
     if not found or parse_version(found[0][0]) != current:
-        # No CHANGELOG entry for this exact version: use version.json's notes if
+        # No changelog.json entry for this exact version: use version.json's notes if
         # they were saved when this update was installed.
-        saved = settings.get(UPDATE_NOTES_KEY)
+        saved = check.get("saved_notes")
         if isinstance(saved, dict) and parse_version(saved.get("version", "")) == current:
             notes = [line.strip(" -*•\t") for line in str(saved.get("notes", "")).splitlines()]
             notes = [line for line in notes if line]
@@ -6751,6 +6889,15 @@ def whats_new() -> list[tuple[str, list[str]]]:
         if not found:
             found = [(APP_VERSION, ["Bug fixes and improvements."])]
     return found
+
+
+def whats_new() -> list[tuple[str, list[str]]]:
+    """Both steps at once (blocks while changelog.json downloads). [] if nothing to show.
+
+    Only reads. Call mark_whats_new_seen() once the popup is actually on screen, so an
+    update that restarts the app before it shows doesn't lose it."""
+    check = whats_new_check()
+    return whats_new_build(check) if check else []
 
 
 def mark_whats_new_seen() -> None:
@@ -7346,6 +7493,41 @@ class Index:
 
 _NODE_CACHE: dict = {}
 _NODE_CACHE_LOCK = threading.Lock()
+_MD5_CACHE: dict = {}       # identifier -> {file name in the item: md5}, from the same metadata
+
+
+def _collect_md5s(meta: dict) -> dict:
+    """{file name: md5} for every file archive.org lists a checksum for."""
+    found = {}
+    for f in (meta.get("files") or []) if isinstance(meta, dict) else []:
+        if isinstance(f, dict) and f.get("name") and f.get("md5"):
+            md5 = str(f["md5"]).strip().lower()
+            if len(md5) == 32:
+                found[str(f["name"])] = md5
+    return found
+
+
+class _ChecksumMismatch(DownloadError):
+    pass
+
+
+VERIFY_DOWNLOADS_KEY = "verify_downloads"    # settings.json: check each download's MD5 (default off)
+
+
+def verify_downloads_enabled() -> bool:
+    return bool(load_settings().get(VERIFY_DOWNLOADS_KEY, False))
+
+
+def _wait_or_cancel(seconds: float, *events) -> bool:
+    """Sleep up to `seconds`, waking early if any event is set. True if one was."""
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        if any(e is not None and e.is_set() for e in events):
+            return True
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        time.sleep(min(0.25, left))
 
 
 def _collect_nodes(meta: dict) -> list:
@@ -7667,7 +7849,10 @@ class Downloader:
                 session, f"{ARCHIVE_METADATA_URL}/{quote(identifier)}", timeout=30
             )
             if resp.status_code == 200:
-                nodes = _collect_nodes(resp.json())
+                meta = resp.json()
+                nodes = _collect_nodes(meta)
+                with _NODE_CACHE_LOCK:
+                    _MD5_CACHE[identifier] = _collect_md5s(meta)
                 ok = True
             else:
                 log_event(f"  metadata: HTTP {resp.status_code} for {identifier}")
@@ -7816,6 +8001,7 @@ class Downloader:
             log_event(f"    node: {host}")
 
         started = time.time()
+        abort = threading.Event()       # set when one connection gives up: the others stop too
         state = {"received": 0, "last_update": 0.0,
                  "mark_t": started, "mark_b": 0, "speed": 0.0}
         per_node: dict = {}
@@ -7845,12 +8031,21 @@ class Downloader:
                 progress_callback(*payload)
 
         def worker(worker_id: int):
+            try:
+                run_worker(worker_id)
+            except BaseException:
+                abort.set()
+                raise
+
+        def run_worker(worker_id: int):
             url_idx = worker_id
             handle = open(destination, "r+b", buffering=0)
             try:
                 while True:
                     if cancel_event and cancel_event.is_set():
                         raise DownloadError("Download cancelled.")
+                    if abort.is_set():
+                        return
                     try:
                         start, end = work.get_nowait()
                     except queue.Empty:
@@ -7860,6 +8055,8 @@ class Downloader:
                     attempt = 0
                     last_err = None
                     while offset <= end:
+                        if abort.is_set():
+                            return
                         if attempt >= self.max_retries:
                             raise DownloadError(
                                 f"range {start}-{end} failed after {attempt} attempts: {last_err}"
@@ -7883,6 +8080,9 @@ class Downloader:
                                 if cancel_event and cancel_event.is_set():
                                     resp.close()
                                     raise DownloadError("Download cancelled.")
+                                if abort.is_set():
+                                    resp.close()
+                                    return
                                 if not chunk:
                                     continue
                                 handle.seek(offset)
@@ -7900,7 +8100,10 @@ class Downloader:
                             sleep_for = min(self.retry_backoff_base * (2 ** (attempt - 1)), 30.0)
                             log_event(f"  chunk {start}: retry {attempt}/{self.max_retries} "
                                       f"from byte {offset} in {sleep_for:.1f}s - {exc}")
-                            time.sleep(sleep_for)
+                            if _wait_or_cancel(sleep_for, cancel_event, abort):
+                                if cancel_event and cancel_event.is_set():
+                                    raise DownloadError("Download cancelled.")
+                                return
                         finally:
                             self._release_session(session, healthy=ok)
             finally:
@@ -7962,6 +8165,11 @@ class Downloader:
                             speed = (received / (1024 ** 2)) / elapsed
                             progress_callback(received, total, speed)
                         last_update = now
+            if total and received != total:
+                # The connection closed early (or sent too much) without an error:
+                # never let a cut-off file count as downloaded.
+                raise _TransientDownloadError(
+                    f"got {format_size(received)} of {format_size(total)} - the connection ended early")
             stream_ok = True
         except OSError as exc:
             raise DownloadError(f"Could not write {destination}: {exc}") from exc
@@ -7973,6 +8181,47 @@ class Downloader:
         log_event(f"  DONE: {format_size(received)} in {elapsed:.0f}s - average {speed:.2f} MB/s (single connection)")
         if progress_callback:
             progress_callback(received, total, speed, final=True)
+
+    def _expected_md5(self, entry) -> str:
+        identifier = entry.archive_identifier or list(ARCHIVE_SOURCES.keys())[0]
+        with _NODE_CACHE_LOCK:
+            return (_MD5_CACHE.get(identifier) or {}).get(entry.name, "")
+
+    def _verify_part(self, entry, part: Path, progress_callback=None, cancel_event=None) -> None:
+        """Check a finished download against archive.org's MD5. Raises _ChecksumMismatch."""
+        if not verify_downloads_enabled():
+            return
+        expected = self._expected_md5(entry)
+        if not expected:
+            log_event("  checksum: archive.org lists none for this file - not checked.")
+            return
+        total = part.stat().st_size
+        try:
+            digest = hashlib.md5(usedforsecurity=False)
+        except TypeError:
+            digest = hashlib.md5()
+        buffer = bytearray(8 * 1024 * 1024)
+        view = memoryview(buffer)
+        done, last_update, started = 0, 0.0, time.time()
+        with open(part, "rb", buffering=0) as handle:
+            while True:
+                if cancel_event and cancel_event.is_set():
+                    raise DownloadError("Download cancelled.")
+                n = handle.readinto(buffer)
+                if not n:
+                    break
+                digest.update(view[:n])
+                done += n
+                now = time.time()
+                if progress_callback and now - last_update >= 0.2:
+                    last_update = now
+                    progress_callback(done, total, 0.0, verifying=True)
+        elapsed = time.time() - started
+        actual = digest.hexdigest()
+        if actual != expected:
+            raise _ChecksumMismatch(
+                f"checksum MISMATCH for {Path(entry.name).name} (expected {expected}, got {actual})")
+        log_event(f"  checksum OK ({actual}) - checked in {elapsed:.1f}s")
 
     def fetch(self, entry: Files, destination_dir: Path, progress_callback=None, cancel_event=None) -> Path:
         destination_dir.mkdir(parents=True, exist_ok=True)
@@ -8019,8 +8268,24 @@ class Downloader:
         part = partial_download_path(destination.name, destination_dir)
         part.parent.mkdir(parents=True, exist_ok=True)
         try:
-            return self._fetch_to(entry, part, destination, candidates, resolved_url, total,
-                                  supports_ranges, progress_callback, cancel_event)
+            try:
+                return self._fetch_to(entry, part, destination, candidates, resolved_url, total,
+                                      supports_ranges, progress_callback, cancel_event)
+            except _ChecksumMismatch as exc:
+                part.unlink(missing_ok=True)
+                log_event(f"  {exc} - downloading it again.")
+                try:
+                    return self._fetch_to(entry, part, destination, candidates, resolved_url, total,
+                                          supports_ranges, progress_callback, cancel_event)
+                except _ChecksumMismatch:
+                    part.unlink(missing_ok=True)
+                    raise DownloadError(
+                        f"{Path(entry.name).name} downloaded twice but doesn't match archive.org's checksum "
+                        "either time, so it was not kept. Try again later, or turn off "
+                        "\"Check downloads\" in Settings to keep it anyway.") from None
+        except DownloadError:
+            part.unlink(missing_ok=True)       # cancelled or failed: a part file is never resumed
+            raise
         finally:
             # The folder only exists while something is downloading.
             _remove_partial_dir_if_empty(part.parent)
@@ -8036,6 +8301,7 @@ class Downloader:
                 log_event(f"  node check took {check_elapsed:.1f}s "
                           f"({len(live)}/{len(node_urls)} nodes answered)")
             self._fetch_parallel(live, part, total, progress_callback, cancel_event)
+            self._verify_part(entry, part, progress_callback, cancel_event)
             _retry_os(lambda: os.replace(part, destination))
             return destination
 
@@ -8057,7 +8323,7 @@ class Downloader:
                 self._release_session(archive_session, healthy=False)
                 last_err = exc
                 log_event(f"  retry {attempt + 1}/{self.max_retries} - {exc}")
-                time.sleep(self.retry_backoff_base * (2 ** attempt))
+                _wait_or_cancel(min(self.retry_backoff_base * (2 ** attempt), 30.0), cancel_event)
                 continue
 
             if response.status_code != 200:
@@ -8068,11 +8334,12 @@ class Downloader:
                     log_event(f"  HTTP {response.status_code} - not retryable, giving up")
                     raise last_err
                 log_event(f"  retry {attempt + 1}/{self.max_retries} - HTTP {response.status_code}")
-                time.sleep(self.retry_backoff_base * (2 ** attempt))
+                _wait_or_cancel(min(self.retry_backoff_base * (2 ** attempt), 30.0), cancel_event)
                 continue
 
             try:
                 self._fetch_single_stream(archive_session, response, part, total, progress_callback, cancel_event)
+                self._verify_part(entry, part, progress_callback, cancel_event)
                 _retry_os(lambda: os.replace(part, destination))
                 return destination
             except DownloadError:
@@ -8080,7 +8347,8 @@ class Downloader:
                 raise
             except Exception as exc:
                 last_err = exc
-                time.sleep(self.retry_backoff_base * (2 ** attempt))
+                log_event(f"  retry {attempt + 1}/{self.max_retries} - {exc}")
+                _wait_or_cancel(min(self.retry_backoff_base * (2 ** attempt), 30.0), cancel_event)
 
         part.unlink(missing_ok=True)
         raise DownloadError(f"Request failed for {entry.name} after {self.max_retries} attempts: {last_err}")

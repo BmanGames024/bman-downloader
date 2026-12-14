@@ -16,37 +16,15 @@ The Retro Downloader has its own settings in retro\\bman_core.py.
 # ============================================================================
 # Raise APP_VERSION for every release and set the same number in version.json on GitHub.
 
-APP_VERSION = "1.93"
+APP_VERSION = "1.94"
 
-# What changed in each version, shown once in a "What's New" popup the first time
-# the app opens after an update (exe or .py files). Add an entry here every time you
-# raise APP_VERSION. If a user skipped versions, every entry between the version they
-# had and this one is shown, newest first. Entries above APP_VERSION are ignored, so
-# you can write the next version's notes ahead of time.
-# If there is no entry for the new version, the popup falls back to the "notes" from
-# version.json that the update was installed from.
-CHANGELOG = {
-    "1.93": [
-        "Added a confirm when closing the app if its downloading or extracting or uploading to ftp",
-    ],
-    "1.92": [
-        "Added this What's New window - it shows once after each update.",
-        "Install discs (like GTA V Disc 1 or Watch Dogs Disc 1) are now handled automatically: "
-        "they're extracted and their title ID folder goes straight to Content\\0000000000000000, "
-        "even if you picked GOD or XEX.",
-        "Multi-disc games converted to GOD now show which disc is which on the dashboard "
-        "(e.g. \"Mass Effect 2 (Disc 2)\"), and use the corrected game name.",
-        "Games you swap discs in (like L.A. Noire or Lost Odyssey) are now always converted "
-        "to GOD, so all their discs stay together on the console.",
-        "DLC installer discs converted to GOD are now labelled \"(DLC Installer)\" so they "
-        "don't look like a second copy of the game.",
-    ],
-    "1.91": [
-        "Specific title ID folders are now moved to the right place automatically.",
-        "Running from the .py files? The app can now update itself.",
-        "Fixed scrolling on laptops.",
-    ],
-}
+# What changed in each version (the "What's New" popup) lives in changelog.json, not here.
+# Edit changelog.json in the repo on GitHub: the app downloads it the first time it opens
+# after an update, so notes can be added or fixed without a new release. If GitHub can't
+# be reached it uses the changelog.json next to the app, then the "notes" in version.json.
+CHANGELOG_URL = "https://raw.githubusercontent.com/BmanGames024/bman-downloader/refs/heads/main/changelog.json"
+CHANGELOG_FILE = "changelog.json"      # local copy, next to the .py files (or bundled in the exe)
+CHANGELOG_TIMEOUT = 5                  # seconds to wait for GitHub before using the local copy
 
 # version.json the app checks for updates (version, url, sha256, notes)
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/BmanGames024/bman-downloader/refs/heads/main/version.json"
@@ -271,7 +249,6 @@ DOWNLOAD_SETTING_RANGES = {
     "retry_backoff": (0.5, 5.0, 0.5),
 }
 
-DOWNLOAD_AHEAD_LIMIT = 5    # finished downloads allowed to wait for their turn before downloading pauses
 
 
 # ============================================================================
@@ -308,6 +285,11 @@ DEFAULT_FTP_PARALLEL = 4
 MAX_FTP_PARALLEL = 4
 
 FTP_BLOCK_SIZE = 1024 * 1024
+
+# tries per file before an FTP upload gives up, and the pause before the first retry
+# in seconds (doubles each time: 3, 6, 12...)
+FTP_UPLOAD_ATTEMPTS = 4
+FTP_RETRY_PAUSE = 3
 
 FTP_SOCKET_BUFFER = 4 * 1024 * 1024
 

@@ -36,7 +36,7 @@ from .bman_core import (
     check_for_update, clean_incomplete_downloads, cleanup_update_leftovers,
     community_can_share, community_entry_stamp, console_display_name, console_is_disc,
     console_key_for_label, contrast_text_for, curl_cffi_requests, current_accent,
-    delete_after_extract_enabled, delete_collection, download_dir_for, download_key,
+    delete_after_extract_enabled, delete_collection, VERIFY_DOWNLOADS_KEY, verify_downloads_enabled, download_dir_for, download_key,
     download_key_for_path, download_update, downloaded_files, drop_ui_slot,
     entry_matches_region, entry_title, export_collection, extract_dir_for,
     fetch_community_collection, fetch_community_index, find_unextracted_archives, format_size, get_collection,
@@ -1488,9 +1488,6 @@ DOWNLOAD_QUEUE_ROWS = 15     # queued downloads that get a row on the Downloads 
 DOWNLOAD_PAGE_SIZE = 15      # downloaded files listed per page once there are more than this
 DOWNLOAD_ROW_SLACK = 0      # just-finished rows allowed to linger before the page is tidied
 
-DOWNLOAD_AHEAD_KEY = "download_ahead"    # settings.json: download the next game while this one extracts
-DOWNLOAD_AHEAD_LIMIT = 5    # finished downloads allowed to wait for their turn before downloading pauses
-
 
 class QueuedDownload:
     """One queued download.
@@ -1551,10 +1548,8 @@ class ArchiveGUI(ctk.CTk):
         self._last_input = 0.0          # when the mouse or keyboard was last used (time.monotonic)
         self._queue_start_lock = threading.Lock()
         # Downloading and the work after it (extracting) are two
-        # stages. Each handles one game at a time; the "download ahead" setting
-        # decides whether the next download may start while the stage after it
-        # is still busy with an earlier game.
-        self.download_ahead = bool(load_settings().get(DOWNLOAD_AHEAD_KEY, False))
+        # stages, one game at a time: the next download only starts once the
+        # stage after it has completely finished the game before.
         self._dl_thread_running = False
         self._post_queue = queue.Queue()
         self._post_cond = threading.Condition()
@@ -2719,28 +2714,15 @@ class ArchiveGUI(ctk.CTk):
                     self._finish_job(job)
 
     def _wait_for_download_turn(self, job) -> None:
-        """Hold the next download back until it is allowed to start.
-
-        Setting off: one game at a time, start to finish - wait until the game
-        before it has been extracted.
-        Setting on: start straight away, unless DOWNLOAD_AHEAD_LIMIT finished
-        downloads are already waiting for their turn.
-        """
+        """Hold the next download back until the game before it has fully finished
+        (downloaded, then processed) - one game at a time, start to finish."""
         with self._post_cond:
-            while not job.cancel_event.is_set():
-                if self.download_ahead:
-                    if self._post_pending <= DOWNLOAD_AHEAD_LIMIT:
-                        return
-                elif self._post_pending == 0:
-                    return
+            while not job.cancel_event.is_set() and self._post_pending > 0:
                 self._post_cond.wait(0.5)
 
     def _hand_to_processing(self, job, dest) -> None:
         with self._post_cond:
-            ahead = self._post_pending
             self._post_pending += 1
-        if ahead and not job.cancel_event.is_set():
-            post_ui(lambda d=job.row: d.update_status("Downloaded - waiting for its turn..."))
         self._post_queue.put((job, dest))
         if self._post_thread is None:
             self._post_thread = threading.Thread(target=self._process_downloaded_jobs, daemon=True)
@@ -2812,8 +2794,11 @@ class ArchiveGUI(ctk.CTk):
         try:
             dl_slot = ("dl-progress", id(dl_item))
 
-            def prog_cb(received, total, speed, final=False):
-                if total and total > 0:
+            def prog_cb(received, total, speed, final=False, verifying=False):
+                if verifying:
+                    pct = int(min(received / max(total, 1) * 100, 100))
+                    text = f"Checking file {pct}%"
+                elif total and total > 0:
                     pct = int(min(received / total * 100, 100))
                     text = f"{pct}% | {speed:.2f} MB/s"
                 else:
@@ -4284,15 +4269,6 @@ class ArchiveGUI(ctk.CTk):
             justify="left",
         ).pack(anchor="w", pady=(0, 12))
 
-        self.download_ahead_var = ctk.BooleanVar(value=self.download_ahead)
-        self.download_ahead_check = ctk.CTkCheckBox(
-            self.settings_view,
-            text="Download the next game while the current one extracts",
-            variable=self.download_ahead_var, checkbox_width=18, checkbox_height=18,
-            command=self.on_download_ahead_toggle,
-        )
-        self.download_ahead_check.pack(anchor="w")
-
         self.delete_after_extract_var = ctk.BooleanVar(value=delete_after_extract_enabled())
         self.delete_after_extract_check = ctk.CTkCheckBox(
             self.settings_view,
@@ -4301,6 +4277,16 @@ class ArchiveGUI(ctk.CTk):
             command=self.on_delete_after_extract_toggle,
         )
         self.delete_after_extract_check.pack(anchor="w", pady=(6, 0))
+
+        self.verify_downloads_var = ctk.BooleanVar(value=verify_downloads_enabled())
+        self.verify_downloads_check = ctk.CTkCheckBox(
+            self.settings_view,
+            text=("Check downloads against archive.org's checksum (catches corrupt files; "
+                  "adds a few seconds per game, longer on a hard drive)"),
+            variable=self.verify_downloads_var, checkbox_width=18, checkbox_height=18,
+            command=self.on_verify_downloads_toggle,
+        )
+        self.verify_downloads_check.pack(anchor="w", pady=(6, 0))
         
         knobs = ctk.CTkFrame(self.settings_view, fg_color="transparent")
         knobs.pack(anchor="w", fill="x")
@@ -4738,10 +4724,12 @@ class ArchiveGUI(ctk.CTk):
     def _update_setting_label(self, spec: DownloadSetting, value):
         self.setting_value_lbls[spec.key].configure(text=self._format_setting(spec, value))
 
-    def _set_download_ahead(self, on: bool) -> None:
-        with self._post_cond:
-            self.download_ahead = on
-            self._post_cond.notify_all()      # a download held back by the old value can go now
+    def on_verify_downloads_toggle(self):
+        on = bool(self.verify_downloads_var.get())
+        data = load_settings()
+        data[VERIFY_DOWNLOADS_KEY] = on
+        save_settings(data)
+        log_event("Check downloads against archive.org's checksum: " + ("ON." if on else "OFF."))
 
     def on_delete_after_extract_toggle(self):
         on = bool(self.delete_after_extract_var.get())
@@ -4749,21 +4737,6 @@ class ArchiveGUI(ctk.CTk):
         data[DELETE_AFTER_EXTRACT_KEY] = on
         save_settings(data)
         log_event("Delete archive after extracting: " + ("ON." if on else "OFF."))
-
-    def on_download_ahead_toggle(self):
-        on = bool(self.download_ahead_var.get())
-        data = load_settings()
-        data[DOWNLOAD_AHEAD_KEY] = on
-        save_settings(data)
-        self._set_download_ahead(on)
-
-        if on:
-            note = "Saved - the next queued game now downloads while the current one is extracting."
-        else:
-            note = "Saved - each queued game now finishes completely before the next one downloads."
-            if self.is_downloading:
-                note += " Anything already downloading or downloaded carries on."
-        self.settings_status_lbl.configure(text=note, text_color="green")
 
     def _on_setting_slider(self, spec: DownloadSetting, raw_value):
         value = normalize_setting(spec, raw_value)
@@ -4812,9 +4785,10 @@ class ArchiveGUI(ctk.CTk):
             self.setting_sliders[spec.key].set(spec.default)
             self._update_setting_label(spec, spec.default)
 
-        data[DOWNLOAD_AHEAD_KEY] = False
-        self.download_ahead_var.set(False)
-        self._set_download_ahead(False)
+        data.pop("download_ahead", None)     # old setting, no longer used
+
+        data[VERIFY_DOWNLOADS_KEY] = False
+        self.verify_downloads_var.set(False)
 
         data[DELETE_AFTER_EXTRACT_KEY] = False
         self.delete_after_extract_var.set(False)
