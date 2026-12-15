@@ -404,12 +404,12 @@ def _show_overlay(window, text: str, subtext: str = ""):
     text is the big line, subtext the smaller grey line under it."""
     import tkinter as tk
     try:
-        overlay = tk.Frame(window, bg="#1d1e1e", cursor="watch")
+        overlay = tk.Frame(window, bg="#111214", cursor="watch")
         overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
-        tk.Label(overlay, text=text, bg="#1d1e1e", fg="#dce4ee",
+        tk.Label(overlay, text=text, bg="#111214", fg="#dce4ee",
                  font=("Segoe UI", 14, "bold")).place(relx=0.5, rely=0.45, anchor="center")
         if subtext:
-            tk.Label(overlay, text=subtext, bg="#1d1e1e", fg="#8a8f94",
+            tk.Label(overlay, text=subtext, bg="#111214", fg="#9198A2",
                      font=("Segoe UI", 11)).place(relx=0.5, rely=0.45, y=30, anchor="center")
         overlay.lift()
         overlay.grab_set()

@@ -476,7 +476,8 @@ for _mod, _pip in (("py7zr", "py7zr"), ("unrar.cffi.unrarlib", "unrar2-cffi")):
 
 import customtkinter as ctk
 
-ctk.set_default_color_theme("dark-blue")
+import bman_theme  # shared look for both apps (lives next to BmanDownloader.py)
+bman_theme.apply(ctk)
 ctk.set_appearance_mode("Dark")
 
 _ctk_original_set_appearance_mode = ctk.set_appearance_mode
@@ -6320,8 +6321,8 @@ def accent_palette(accent: str) -> dict:
 
 _ACCENT_TEXT_KEYS = {
     "CTkButton": ("text_color",),
-    "CTkSegmentedButton": ("text_color",),
-    "CTkOptionMenu": ("text_color",),
+    # CTkSegmentedButton is tinted (bman_theme.py), so its text stays light
+    # CTkOptionMenu is neutral grey (bman_theme.py), so its text never follows the accent
     "CTkCheckBox": ("checkmark_color",),
 }
 
@@ -6400,7 +6401,12 @@ def _retheme_widget(widget, mapping, text_mapping) -> None:
             except Exception:
                 pass
 
-        if recoloured:
+        try:
+            # Outlined buttons sit on the page, not on the accent, so their text stays as is
+            see_through = widget.cget("fg_color") == "transparent"
+        except Exception:
+            see_through = False
+        if recoloured and not see_through:
             for option in ("text_color", "checkmark_color"):
                 try:
                     value = widget.cget(option)

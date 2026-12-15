@@ -84,6 +84,8 @@ from bman_core import (
 )
 
 import customtkinter as ctk
+
+import bman_theme as theme
 from PIL import Image, ImageDraw, ImageTk
 
 
@@ -185,7 +187,7 @@ class FtpBrowserDialog(ctk.CTkToplevel):
         self.listing.grid(row=3, column=0, sticky="nsew", padx=15)
         self.listing.grid_columnconfigure(0, weight=1)
 
-        self.status_lbl = ctk.CTkLabel(self, text="Connecting...", text_color="gray",
+        self.status_lbl = ctk.CTkLabel(self, text="Connecting...", text_color=theme.MUTED,
                                        anchor="w", justify="left", wraplength=560)
         self.status_lbl.grid(row=4, column=0, sticky="ew", padx=15, pady=(6, 0))
 
@@ -229,7 +231,7 @@ class FtpBrowserDialog(ctk.CTkToplevel):
         self._set_busy(True)
         target = ftp_normalize_path(path)
         try:
-            self.status_lbl.configure(text=f"Listing {target} ...", text_color="gray")
+            self.status_lbl.configure(text=f"Listing {target} ...", text_color=theme.MUTED)
         except Exception:
             pass
         threading.Thread(target=self._navigate_worker, args=(target,), daemon=True).start()
@@ -269,7 +271,7 @@ class FtpBrowserDialog(ctk.CTkToplevel):
 
     def _render_error(self, exc):
         try:
-            self.status_lbl.configure(text=f"Could not open that folder: {exc}", text_color="#d97070")
+            self.status_lbl.configure(text=f"Could not open that folder: {exc}", text_color=theme.ERROR)
         except Exception:
             pass
         self._set_busy(False)
@@ -287,20 +289,20 @@ class FtpBrowserDialog(ctk.CTkToplevel):
             files = [name for name, is_dir in entries if not is_dir]
 
             if not folders:
-                ctk.CTkLabel(self.listing, text="(no sub-folders here)", text_color="gray",
+                ctk.CTkLabel(self.listing, text="(no sub-folders here)", text_color=theme.MUTED,
                              anchor="w").pack(fill="x", pady=6, padx=4)
             for name in folders:
                 ctk.CTkButton(
                     self.listing, text=f"{name}/", anchor="w", height=28,
                     fg_color="transparent", text_color=("black", "white"),
-                    hover_color=("gray70", "gray30"),
+                    hover_color=theme.HOVER,
                     command=lambda n=name: self._navigate(ftp_join(self._current, n)),
                 ).pack(fill="x", pady=1)
 
             note = f"{len(folders)} folder(s)"
             if files:
                 note += f", {len(files)} file(s) (hidden)"
-            self.status_lbl.configure(text=f"{note}. 'Upload Here' uses {actual}.", text_color="gray")
+            self.status_lbl.configure(text=f"{note}. 'Upload Here' uses {actual}.", text_color=theme.MUTED)
         except Exception:
             pass
         reset_scrollable_frame(self.listing)
@@ -315,7 +317,7 @@ class FtpBrowserDialog(ctk.CTkToplevel):
         if not name:
             return
         self._set_busy(True)
-        self.status_lbl.configure(text=f"Creating {name} ...", text_color="gray")
+        self.status_lbl.configure(text=f"Creating {name} ...", text_color=theme.MUTED)
 
         def worker():
             try:
@@ -380,7 +382,7 @@ class FtpFormatDialog(ctk.CTkToplevel):
         ctk.CTkLabel(self, text="What format should everything be in?",
                      font=ctk.CTkFont(size=16, weight="bold")).pack(anchor="w", padx=20, pady=(20, 4))
         ctk.CTkLabel(
-            self, wraplength=470, justify="left", text_color="gray",
+            self, wraplength=470, justify="left", text_color=theme.MUTED,
             text=("Any archive that has not been extracted yet gets extracted first, then every ISO "
                   "found is converted to the format you pick, then the whole lot is uploaded. "
                   "Anything already in that format is skipped rather than redone."),
@@ -497,7 +499,7 @@ class HddBrowserDialog(ctk.CTkToplevel):
 
         shortcut_row = ctk.CTkFrame(self, fg_color="transparent")
         shortcut_row.grid(row=3, column=0, sticky="ew", padx=15, pady=(0, 6))
-        ctk.CTkLabel(shortcut_row, text="Jump to:", text_color="gray",
+        ctk.CTkLabel(shortcut_row, text="Jump to:", text_color=theme.MUTED,
                      font=ctk.CTkFont(size=11)).pack(side="left", padx=(0, 6))
         shortcut_paths = HDD_COMMON_PATHS_NORMAL if cfg.mode == HDD_MODE_NORMAL else HDD_COMMON_PATHS
         for label, target in shortcut_paths:
@@ -511,7 +513,7 @@ class HddBrowserDialog(ctk.CTkToplevel):
         self.listing.grid(row=4, column=0, sticky="nsew", padx=15)
         self.listing.grid_columnconfigure(0, weight=1)
 
-        self.status_lbl = ctk.CTkLabel(self, text="Reading the drive...", text_color="gray",
+        self.status_lbl = ctk.CTkLabel(self, text="Reading the drive...", text_color=theme.MUTED,
                                        anchor="w", justify="left", wraplength=580)
         self.status_lbl.grid(row=5, column=0, sticky="ew", padx=15, pady=(6, 0))
 
@@ -554,7 +556,7 @@ class HddBrowserDialog(ctk.CTkToplevel):
             return
         target = hdd_normalize_path(path)
         self._set_busy(True)
-        self.status_lbl.configure(text=f"Reading {target} ...", text_color="gray")
+        self.status_lbl.configure(text=f"Reading {target} ...", text_color=theme.MUTED)
         threading.Thread(target=self._navigate_worker, args=(target,), daemon=True).start()
 
     def _navigate_worker(self, target: str):
@@ -580,7 +582,7 @@ class HddBrowserDialog(ctk.CTkToplevel):
         self._set_busy(False)
         message = str(exc) or exc.__class__.__name__
         self.status_lbl.configure(text=f"Could not read that folder: {message}",
-                                  text_color="#d97070")
+                                  text_color=theme.ERROR)
 
     def _render(self, actual: str, folders: list[str], file_count: int):
         self._current = actual
@@ -591,12 +593,12 @@ class HddBrowserDialog(ctk.CTkToplevel):
             child.destroy()
 
         if not folders:
-            ctk.CTkLabel(self.listing, text="(no sub-folders here)", text_color="gray",
+            ctk.CTkLabel(self.listing, text="(no sub-folders here)", text_color=theme.MUTED,
                          anchor="w").grid(row=0, column=0, sticky="ew", padx=6, pady=6)
         for row, name in enumerate(sorted(folders, key=str.lower)):
             ctk.CTkButton(self.listing, text=f"[DIR]  {name}", anchor="w", height=26,
-                          fg_color="transparent", hover_color=("gray80", "gray28"),
-                          text_color=("gray10", "gray90"),
+                          fg_color="transparent", hover_color=theme.SELECTED,
+                          text_color=theme.TEXT,
                           command=lambda n=name: self._navigate(hdd_join(self._current, n)),
                           ).grid(row=row, column=0, sticky="ew", padx=2, pady=1)
 
@@ -605,7 +607,7 @@ class HddBrowserDialog(ctk.CTkToplevel):
         detail = f"{len(folders)} folder(s)"
         if file_count:
             detail += f", {file_count} file(s)"
-        self.status_lbl.configure(text=f"{actual} - {detail}", text_color="gray")
+        self.status_lbl.configure(text=f"{actual} - {detail}", text_color=theme.MUTED)
 
     def _new_folder(self):
         if self._busy:
@@ -621,12 +623,12 @@ class HddBrowserDialog(ctk.CTkToplevel):
             message = (f"Names cap at {max_name} characters on this drive."
                        if self.cfg.mode == HDD_MODE_NORMAL
                        else f"FATX names cap at {max_name} characters.")
-            self.status_lbl.configure(text=message, text_color="#d97070")
+            self.status_lbl.configure(text=message, text_color=theme.ERROR)
             return
 
         target = self._current
         self._set_busy(True)
-        self.status_lbl.configure(text=f"Creating {name} ...", text_color="gray")
+        self.status_lbl.configure(text=f"Creating {name} ...", text_color=theme.MUTED)
 
         def worker():
             dev = None
@@ -742,13 +744,13 @@ class WhatsNewDialog(ctk.CTkToplevel):
                      anchor="w", justify="left").pack(anchor="w", padx=20, pady=(20, 2))
         sub = "Here's what changed:" if len(releases) == 1 else \
             f"Here's what changed in the {len(releases)} versions since you last opened the app:"
-        ctk.CTkLabel(self, text=sub, text_color="gray", anchor="w",
+        ctk.CTkLabel(self, text=sub, text_color=theme.MUTED, anchor="w",
                      justify="left").pack(anchor="w", padx=20, pady=(0, 8))
 
         ctk.CTkButton(self, text="Got it", width=120, fg_color="#2b8a3e",
                       hover_color="#236c31", command=self._close).pack(side="bottom", pady=(8, 20))
 
-        body = ctk.CTkScrollableFrame(self, fg_color=("gray92", "gray14"), corner_radius=8)
+        body = ctk.CTkScrollableFrame(self, fg_color=theme.SURFACE_2, corner_radius=8)
         body.pack(fill="both", expand=True, padx=20)
         for index, (version, changes) in enumerate(releases):
             if len(releases) > 1:
@@ -800,8 +802,8 @@ class ConfirmDialog(ctk.CTkToplevel):
 
         buttons = ctk.CTkFrame(self, fg_color="transparent")
         buttons.pack(side="bottom", pady=(0, 20))
-        ctk.CTkButton(buttons, text=cancel_text, width=120, fg_color="#444",
-                      hover_color="#333", command=self._cancel).pack(side="left", padx=6)
+        ctk.CTkButton(buttons, text=cancel_text, width=120, fg_color=theme.NEUTRAL_BTN,
+                      hover_color=theme.NEUTRAL_BTN_HOVER, command=self._cancel).pack(side="left", padx=6)
         ctk.CTkButton(buttons, text=confirm_text, width=150, fg_color="#2b8a3e",
                       hover_color="#236c31", command=self._confirm).pack(side="left", padx=6)
 
@@ -877,7 +879,7 @@ class HddRenameDialog(ctk.CTkToplevel):
         self.message_lbl = ctk.CTkLabel(self, text="", wraplength=490, justify="left", anchor="w")
         self.message_lbl.pack(anchor="w", fill="x", padx=20)
         self.title_lbl = ctk.CTkLabel(self, text="", wraplength=490, justify="left", anchor="w",
-                                      text_color="gray")
+                                      text_color=theme.MUTED)
         self.title_lbl.pack(anchor="w", fill="x", padx=20, pady=(6, 10))
 
         ctk.CTkLabel(self, text="What do you want it renamed to?", anchor="w").pack(fill="x", padx=20)
@@ -888,7 +890,7 @@ class HddRenameDialog(ctk.CTkToplevel):
         self.name_var.trace_add("write", lambda *_: self._on_typed())
 
         self.count_lbl = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=11), anchor="w",
-                                      text_color="gray")
+                                      text_color=theme.MUTED)
         self.count_lbl.pack(fill="x", padx=20)
 
         row = ctk.CTkFrame(self, fg_color="transparent")
@@ -988,7 +990,7 @@ class HddRenameDialog(ctk.CTkToplevel):
         if problem:
             text += f"  -  {problem}"
         try:
-            self.count_lbl.configure(text=text, text_color="#d97070" if problem else "gray")
+            self.count_lbl.configure(text=text, text_color=theme.ERROR if problem else theme.MUTED)
         except Exception:
             pass
 
@@ -999,7 +1001,7 @@ class HddRenameDialog(ctk.CTkToplevel):
         problem = self._problem(name)
         if problem:
             self.count_lbl.configure(
-                text=f"{len(name)} / {self._limit} characters  -  {problem}", text_color="#d97070")
+                text=f"{len(name)} / {self._limit} characters  -  {problem}", text_color=theme.ERROR)
             return
         self._deliver(self._index, name)
         self._show_next()
@@ -1080,7 +1082,7 @@ class CollectionEditDialog(ctk.CTkToplevel):
         self.desc_entry.pack(fill="x", padx=20, pady=(2, 6))
         self.desc_entry.insert(0, description or "")
 
-        self.error_lbl = ctk.CTkLabel(self, text="", text_color="#d97070",
+        self.error_lbl = ctk.CTkLabel(self, text="", text_color=theme.ERROR,
                                       font=ctk.CTkFont(size=11), anchor="w")
         self.error_lbl.pack(fill="x", padx=20)
 
@@ -1142,7 +1144,7 @@ class CollectionPickerDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(self, text="Add to collection", font=ctk.CTkFont(size=16, weight="bold")).pack(
             anchor="w", padx=20, pady=(20, 2))
-        ctk.CTkLabel(self, text=game_name, text_color="gray", wraplength=430,
+        ctk.CTkLabel(self, text=game_name, text_color=theme.MUTED, wraplength=430,
                      justify="left", anchor="w").pack(fill="x", padx=20, pady=(0, 12))
 
         self.list_scroll = ScrollFrame(self, label_text="Your collections")
@@ -1165,7 +1167,7 @@ class CollectionPickerDialog(ctk.CTkToplevel):
         collections = load_collections()
         if not collections:
             ctk.CTkLabel(self.list_scroll, text="No collections yet - make one below.",
-                         text_color="gray").pack(pady=20)
+                         text_color=theme.MUTED).pack(pady=20)
             return
 
         names = [(name or "").lower() for name in (self._game_names or [game_name])]
@@ -1180,8 +1182,8 @@ class CollectionPickerDialog(ctk.CTkToplevel):
                 label += f"  - {present} of {len(names)} already in here"
             btn = ctk.CTkButton(
                 self.list_scroll, text=label, anchor="w",
-                fg_color="transparent" if not already else ("gray80", "gray28"),
-                text_color=("black", "white"), hover_color=("gray70", "gray30"),
+                fg_color="transparent" if not already else theme.SELECTED,
+                text_color=("black", "white"), hover_color=theme.HOVER,
                 state="disabled" if already else "normal",
                 command=lambda n=collection.name: self._choose(n),
             )
@@ -1245,7 +1247,7 @@ class CollectionQueueDialog(ctk.CTkToplevel):
         ctk.CTkLabel(
             self, text=intro or f"{game_count} game{'s' if game_count != 1 else ''} "
                                 f"will be added to the download queue.",
-            text_color="gray", wraplength=510, justify="left", anchor="w",
+            text_color=theme.MUTED, wraplength=510, justify="left", anchor="w",
         ).pack(fill="x", padx=20, pady=(0, 14))
 
         # Themes and profile pic packs are never converted, so without any games
@@ -1263,7 +1265,7 @@ class CollectionQueueDialog(ctk.CTkToplevel):
                     anchor="w", padx=30, pady=3)
             ctk.CTkLabel(self, text="Sources that can't be converted (title ID content, themes, "
                                     "profile pics) are always downloaded as-is, whatever is picked here.",
-                         text_color="gray", font=ctk.CTkFont(size=11), wraplength=510,
+                         text_color=theme.MUTED, font=ctk.CTkFont(size=11), wraplength=510,
                          justify="left", anchor="w").pack(fill="x", padx=30, pady=(2, 12))
 
         ctk.CTkLabel(self, text="When each one is finished:",
@@ -1282,7 +1284,7 @@ class CollectionQueueDialog(ctk.CTkToplevel):
         if not ftp_online and not hdd_online:
             ctk.CTkLabel(self, text="No console or drive has answered yet, so there's nowhere to "
                                     "send these. Plug one in and the option appears here.",
-                         text_color="gray", font=ctk.CTkFont(size=11), wraplength=510,
+                         text_color=theme.MUTED, font=ctk.CTkFont(size=11), wraplength=510,
                          justify="left", anchor="w").pack(fill="x", padx=30, pady=(2, 0))
 
         row = ctk.CTkFrame(self, fg_color="transparent")
@@ -1337,9 +1339,9 @@ class ApiKeysRequiredDialog(ctk.CTkToplevel):
                   ("Archive.org requires an account to download these items, so this app "
                    "needs your archive.org API keys before it can be used.\n\n"
                    "Open the settings below, click Grab API Keys to get them, then paste "
-                   "both keys in and hit Save. The app checks them with archive.org and "
-                   "unlocks once they are confirmed. They do not expire -- this is a "
-                   "one-time setup.")),
+                   "both keys in and hit Save. The app unlocks as soon as they are saved "
+                   "and confirms them with archive.org in the background. They do not "
+                   "expire -- this is a one-time setup.")),
             wraplength=450, justify="left", anchor="w",
         ).pack(anchor="w", fill="x", padx=20, pady=(0, 14))
 
@@ -1491,7 +1493,7 @@ class VirtualResultsList(ctk.CTkFrame):
         self.header_lbl.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(8, 0))
 
         self.note_lbl = ctk.CTkLabel(self, text="", anchor="w", justify="left",
-                                     text_color="gray", font=ctk.CTkFont(size=11))
+                                     text_color=theme.MUTED, font=ctk.CTkFont(size=11))
         self.note_lbl.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12)
         self.note_lbl.grid_remove()
 
@@ -1504,7 +1506,7 @@ class VirtualResultsList(ctk.CTkFrame):
         self._scrollbar_shown = False
 
         self.empty_lbl = ctk.CTkLabel(self.body, text="", wraplength=620, justify="left",
-                                      anchor="nw", text_color="gray")
+                                      anchor="nw", text_color=theme.MUTED)
 
         self.body.bind("<Configure>", self._on_configure)
         self._bind_wheel(self.body)
@@ -1663,7 +1665,7 @@ class VirtualResultsList(ctk.CTkFrame):
             row.configure(fg_color=accent)
             row._label.configure(text_color=contrast_text_for(accent))
         elif index is not None and row is self._hover_row:
-            row.configure(fg_color=("gray70", "gray30"))
+            row.configure(fg_color=theme.HOVER)
             row._label.configure(text_color=("black", "white"))
         else:
             row.configure(fg_color="transparent")
@@ -1939,20 +1941,71 @@ def settle_scrollable(frame) -> None:
 
 _NO_CARD = object()
 _CARD_PACK = {"fill": "x", "pady": 6, "padx": 4}
+_PLACEHOLDER_HEIGHT = 118       # a closed card at 100% scaling, until a real one has been measured
+
+
+class _CardPlaceholder(tk.Frame):
+    """Stands in for a card that is not on screen yet: one plain frame the card's
+    height, so the list scrolls exactly as if every card were there. Building a
+    real card (a dozen CustomTkinter widgets) costs tens of milliseconds; this
+    costs almost nothing. _materialize_cards swaps it for the real card once it
+    scrolls near the view."""
+
+    _placeholder = True
+
+    def __init__(self, scroll, key, signature, height):
+        try:
+            bg = scroll._parent_canvas.cget("bg")
+        except Exception:
+            bg = None
+        super().__init__(scroll, height=max(1, int(height)), bg=bg, highlightthickness=0, bd=0)
+        self._key = key
+        self._signature = signature
+        try:
+            self._scale = float(ctk.ScalingTracker.get_widget_scaling(scroll)) or 1.0
+        except Exception:
+            self._scale = 1.0
+
+    def pack(self, **kwargs):
+        # Same gaps as the CustomTkinter cards, which scale theirs.
+        for side in ("padx", "pady"):
+            value = kwargs.get(side)
+            if isinstance(value, (int, float)):
+                kwargs[side] = round(value * self._scale)
+        tk.Pack.pack_configure(self, **kwargs)
+
+
+def _is_placeholder(card) -> bool:
+    return getattr(card, "_placeholder", False)
+
+
+def _placeholder_height(scroll, signature) -> int:
+    state = getattr(scroll, "_lazy_cards", None) or {}
+    known = state.get("heights", {}).get(signature)
+    if known:
+        return known
+    try:
+        scale = float(ctk.ScalingTracker.get_widget_scaling(scroll)) or 1.0
+    except Exception:
+        scale = 1.0
+    return round(_PLACEHOLDER_HEIGHT * scale)
 
 
 def sync_cards(scroll, cache: dict, items: dict, visible: list, build,
-               budget_ms: float = 45.0, min_build: int = 4) -> bool:
+               budget_ms: float = 45.0, min_build: int = 4, fill=None) -> bool:
     """Make `scroll` show the cards for `visible`, reusing the ones already built.
 
     cache    {key: (signature, card)} - kept between calls by the caller.
     items    {key: signature} for every card that may exist right now.
     visible  the keys to show, in order.
     build    build(key) -> card (created but not packed).
+    fill     fill(key, card) brings a built card up to date. When given, cards
+             are only built once they are on (or near) the screen; the others
+             are cheap placeholders until the list is scrolled to them.
 
     A card is rebuilt only when its signature changed. Returns False when the
     time budget ran out before every visible card was built; calling again
-    carries on from there.
+    carries on from there. (With fill the building carries on by itself.)
     """
     for key in list(cache):
         signature, card = cache[key]
@@ -1968,17 +2021,28 @@ def sync_cards(scroll, cache: dict, items: dict, visible: list, build,
                 pass
             del cache[key]
 
-    started = time.perf_counter()
-    built = 0
+    lazy = fill is not None and build is not None and watch_game_rows(scroll)
     complete = True
-    for key in visible:
-        if key in cache:
-            continue
-        if built >= min_build and (time.perf_counter() - started) * 1000.0 >= budget_ms:
-            complete = False
-            break
-        cache[key] = (items[key], build(key))
-        built += 1
+    if lazy:
+        state = getattr(scroll, "_lazy_cards", None) or {"heights": {}}
+        state.update(cache=cache, build=build, fill=fill)
+        scroll._lazy_cards = state
+        for key in visible:
+            if key not in cache:
+                signature = items[key]
+                cache[key] = (signature, _CardPlaceholder(scroll, key, signature,
+                                                          _placeholder_height(scroll, signature)))
+    else:
+        started = time.perf_counter()
+        built = 0
+        for key in visible:
+            if key in cache:
+                continue
+            if built >= min_build and (time.perf_counter() - started) * 1000.0 >= budget_ms:
+                complete = False
+                break
+            cache[key] = (items[key], build(key))
+            built += 1
 
     order = [cache[key][1] for key in visible if key in cache]
     showing = set(order)
@@ -2002,7 +2066,110 @@ def sync_cards(scroll, cache: dict, items: dict, visible: list, build,
         card.pack_forget()
     for card in order[start:]:
         card.pack(**_CARD_PACK)
+
+    if fill is not None:
+        for key in visible:
+            built_card = cache.get(key)
+            if built_card is not None and not _is_placeholder(built_card[1]):
+                fill(key, built_card[1])
+    if lazy:
+        _schedule_materialize(scroll)
     return complete
+
+
+def _schedule_materialize(scroll) -> None:
+    state = getattr(scroll, "_lazy_cards", None)
+    if not state or state.get("pending"):
+        return
+    state["pending"] = True
+    try:
+        # A timer, not after_idle: update_idletasks (settle_scrollable) runs idle
+        # callbacks, which would build cards in the middle of the tab being laid out.
+        scroll.after(1, lambda: _materialize_cards(scroll))
+    except Exception:
+        state["pending"] = False
+
+
+def _materialize_cards(scroll, budget_ms: float = 40.0) -> None:
+    """Build the real cards for the placeholders on (or near) the screen.
+
+    A slice of work at a time, so scrolling fast through a long list never
+    freezes the window for long; it carries on from an after() call."""
+    state = getattr(scroll, "_lazy_cards", None)
+    if not state:
+        return
+    state["pending"] = False
+    try:
+        if not scroll.winfo_exists():
+            return
+        canvas = scroll._parent_canvas
+        cache, build, fill, heights = state["cache"], state["build"], state["fill"], state["heights"]
+        slaves = scroll.pack_slaves()
+
+        # Learn how tall real cards are, so placeholders match them.
+        learned = False
+        for widget in slaves:
+            if _is_placeholder(widget):
+                continue
+            signature = getattr(widget, "_card_signature", None)
+            if signature is None or signature in heights:
+                continue
+            height = widget.winfo_height()
+            if height > 1:
+                heights[signature] = height
+                learned = True
+        if learned:
+            for widget in slaves:
+                if _is_placeholder(widget) and widget._signature in heights:
+                    wanted = heights[widget._signature]
+                    if int(widget.cget("height")) != wanted:
+                        widget.configure(height=wanted)
+
+        if canvas.winfo_ismapped():
+            view = max(1, canvas.winfo_height())
+            top = canvas.canvasy(0)
+        else:
+            # Being prepared ahead of time: the first screenful is what will show.
+            view = max(1, scroll.winfo_toplevel().winfo_height())
+            top = 0
+        low, high = top - view * 0.5, top + view * 1.5
+
+        started = time.perf_counter()
+        more = False
+        built, last = 0, 0.0
+        for widget in slaves:
+            if not _is_placeholder(widget):
+                continue
+            y, height = widget.winfo_y(), widget.winfo_height()
+            if y + height < low or y > high:
+                continue
+            # Stop before a card that would run past the budget (at least one per slice).
+            elapsed = (time.perf_counter() - started) * 1000.0
+            if built and elapsed + last >= budget_ms:
+                more = True
+                break
+            key = widget._key
+            current = cache.get(key)
+            if current is None or current[1] is not widget:
+                continue
+            before = time.perf_counter()
+            card = build(key)
+            card._card_signature = widget._signature
+            card.pack(**_CARD_PACK)
+            tk.Pack.pack_configure(card, before=widget)
+            cache[key] = (widget._signature, card)
+            widget.destroy()
+            try:
+                fill(key, card)
+            except Exception as exc:
+                print(f"Filling a card failed: {exc}")
+            built += 1
+            last = (time.perf_counter() - before) * 1000.0
+        if more:
+            state["pending"] = True
+            scroll.after(1 if canvas.winfo_ismapped() else 80, lambda: _materialize_cards(scroll))
+    except Exception:
+        state["pending"] = False
 
 
 def watch_game_rows(scroll) -> bool:
@@ -2029,7 +2196,8 @@ def watch_game_rows(scroll) -> bool:
         def later(_event=None):
             # A card moved or the list was resized. Wait for the layout to finish,
             # and do it once however many cards moved.
-            if not scroll._game_rows or scroll._game_rows_pending:
+            if ((not scroll._game_rows and not getattr(scroll, "_lazy_cards", None))
+                    or scroll._game_rows_pending):
                 return
             scroll._game_rows_pending = True
             scroll.after_idle(run_later)
@@ -2056,6 +2224,8 @@ def refresh_game_rows(scroll) -> None:
             rows.show_visible()
         except Exception:
             pass
+    if getattr(scroll, "_lazy_cards", None):
+        _schedule_materialize(scroll)       # cards that just scrolled into view
 
 
 class GameRowsCanvas(tk.Canvas):
@@ -2084,7 +2254,7 @@ class GameRowsCanvas(tk.Canvas):
     _SUPERSAMPLE = 4
 
     def __init__(self, master, labels, button_text: str = "", on_button=None,
-                 bg=("gray92", "gray17"), grid_row: int = 0, scroll=None):
+                 bg=theme.SURFACE_2, grid_row: int = 0, scroll=None):
         self._labels = [str(label) for label in labels]
         self._grid_row = grid_row
         self._on_button = on_button
@@ -2485,7 +2655,7 @@ class CatalogTab:
                                      justify="left")
         self.meta_lbl.grid(row=1, column=0, sticky="w", padx=12)
 
-        self.dest_lbl = ctk.CTkLabel(details, text="", text_color="#00FF40", font=ctk.CTkFont(size=11),
+        self.dest_lbl = ctk.CTkLabel(details, text="", text_color=theme.SUCCESS, font=ctk.CTkFont(size=11),
                                      anchor="w", justify="left", wraplength=700)
         self.dest_lbl.grid(row=2, column=0, sticky="w", padx=12, pady=(2, 0))
 
@@ -2504,7 +2674,7 @@ class CatalogTab:
         )
         self.add_collection_btn._accent_locked = True
         self.add_collection_btn.pack(side="left", padx=(8, 0))
-        self.status_lbl = ctk.CTkLabel(actions, text="", text_color="gray", font=ctk.CTkFont(size=11))
+        self.status_lbl = ctk.CTkLabel(actions, text="", text_color=theme.MUTED, font=ctk.CTkFont(size=11))
         self.status_lbl.pack(side="left", padx=(10, 0))
 
         self.list = VirtualResultsList(
@@ -2528,7 +2698,7 @@ class CatalogTab:
         self.last_btn = ctk.CTkButton(pager, text="Last >>", width=70, height=26,
                                       command=lambda: self.goto_page(10 ** 9))
         self.last_btn.pack(side="left", padx=(6, 0))
-        self.page_lbl = ctk.CTkLabel(pager, text="", text_color="gray",
+        self.page_lbl = ctk.CTkLabel(pager, text="", text_color=theme.MUTED,
                                      font=ctk.CTkFont(size=11), anchor="w")
         self.page_lbl.pack(side="left", padx=(12, 0))
 
@@ -2640,7 +2810,7 @@ class CatalogTab:
 
     def _set_status(self, text: str, error: bool = False):
         try:
-            self.status_lbl.configure(text=text, text_color="#d97070" if error else "gray")
+            self.status_lbl.configure(text=text, text_color=theme.ERROR if error else theme.MUTED)
         except Exception:
             pass
 
@@ -2776,7 +2946,7 @@ class CatalogTab:
         nav = ctk.CTkFrame(box, fg_color="transparent")
         nav.grid(row=0, column=0, sticky="ew")
         nav.grid_columnconfigure(0, weight=1)
-        self.pic_info_lbl = ctk.CTkLabel(nav, text="", text_color="gray", font=ctk.CTkFont(size=11),
+        self.pic_info_lbl = ctk.CTkLabel(nav, text="", text_color=theme.MUTED, font=ctk.CTkFont(size=11),
                                          anchor="w", justify="left", wraplength=420)
         self.pic_info_lbl.grid(row=0, column=0, sticky="ew")
         self.pic_prev_btn = ctk.CTkButton(nav, text="<", width=30, height=24,
@@ -2794,7 +2964,7 @@ class CatalogTab:
         self.pic_labels = []
         for _ in range(self.PIC_SLOTS):
             label = ctk.CTkLabel(self.pic_strip, text="", width=self.PIC_W, height=self.PIC_H,
-                                 fg_color=("gray85", "gray25"), corner_radius=6)
+                                 fg_color=theme.PLACEHOLDER, corner_radius=6)
             label._pic_url = None
             label.bind("<Button-1>", lambda e, l=label: self._open_picture(l))
             self.pic_labels.append(label)
@@ -3231,7 +3401,7 @@ class ArchiveGUI(ctk.CTk):
         self.bulk_frame.grid(row=10, column=0, padx=20, pady=(10, 0), sticky="ew")
 
         ctk.CTkLabel(self.bulk_frame, text="Bulk Actions", font=ctk.CTkFont(size=12, weight="bold"),
-                     text_color="gray").pack(anchor="w", pady=(0, 4))
+                     text_color=theme.MUTED).pack(anchor="w", pady=(0, 4))
 
         self.bulk_god_btn = ctk.CTkButton(self.bulk_frame, text="GOD All", fg_color="#2b8a3e",
                                           hover_color="#236c31", command=lambda: self.start_bulk_process("2"))
@@ -3250,8 +3420,11 @@ class ArchiveGUI(ctk.CTk):
                                           fg_color="#0f766e", hover_color="#0c5d56",
                                           command=self.start_bulk_hdd_upload)
         self.bulk_hdd_btn._accent_locked = True
+        for button, tone in ((self.bulk_god_btn, "#2b8a3e"), (self.bulk_xex_btn, theme.ACCENT),
+                             (self.bulk_ftp_btn, "#7a4bbd"), (self.bulk_hdd_btn, "#0f766e")):
+            theme.tonal(button, tone, current_accent())
 
-        self.bulk_status_lbl = ctk.CTkLabel(self.bulk_frame, text="", text_color="gray",
+        self.bulk_status_lbl = ctk.CTkLabel(self.bulk_frame, text="", text_color=theme.MUTED,
                                             font=ctk.CTkFont(size=11), wraplength=160,
                                             justify="left", anchor="w")
         self.bulk_status_lbl.pack(fill="x", pady=(6, 0))
@@ -3264,6 +3437,25 @@ class ArchiveGUI(ctk.CTk):
         )
         self.update_banner_btn.grid(row=12, column=0, padx=20, pady=(10, 20))
         self.update_banner_btn.grid_remove()
+
+        # Version number, bottom left
+        self.version_lbl = ctk.CTkLabel(self.sidebar_frame, text=f"v{APP_VERSION}",
+                                        text_color=theme.FAINT, font=ctk.CTkFont(size=11), anchor="w")
+        self.version_lbl.grid(row=13, column=0, padx=(21, 12), pady=(0, 12), sticky="w")
+        self.update_banner_btn.grid(pady=(10, 8))
+        self.update_banner_btn.grid_remove()
+
+        self._sidebar = theme.Sidebar(ctk, self.sidebar_frame, {
+            "library": self.sidebar_btn_library,
+            "themes": self.sidebar_btn_themes,
+            "gamerpics": self.sidebar_btn_gamerpics,
+            "downloads": self.sidebar_btn_downloads,
+            "collections": self.sidebar_btn_collections,
+            "community": self.sidebar_btn_community,
+            "logs": self.sidebar_btn_logs,
+            "settings": self.sidebar_btn_settings,
+        }, switch_btn=getattr(self, "app_switch_btn", None),
+            extras=(self.bulk_frame, self.update_banner_btn), logo=self.logo_label)
 
         self.content_frame = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
         self.content_frame.grid(row=0, column=1, sticky="nsew", padx=20, pady=20)
@@ -3506,31 +3698,54 @@ class ArchiveGUI(ctk.CTk):
         self.after(150, self._drain_log_queue)
 
 
+    # How long to wait before checking the saved keys again after a check failed:
+    # 10 s, 20 s, 40 s ... then every 5 minutes, for as long as it takes.
+    KEY_RETRY_FIRST_SECONDS = 10
+    KEY_RETRY_MAX_SECONDS = 300
+
     def _enforce_api_keys(self, show_popup: bool = True) -> bool:
-        """Startup gate: the app stays locked until archive.org confirms the saved keys."""
+        """Start-up: with saved keys the app opens straight away and they are checked in
+        the background (again and again until archive.org confirms them). Only with no
+        keys at all does it ask for them first."""
         if self._key_state == "ok":
             self._set_locked(False)
             return True
         if not has_archive_keys():
+            self._cancel_key_retry()
             self._key_state = "locked"
             self._set_locked(True)
             self._set_archive_status(
-                "No API keys saved yet. The app unlocks once archive.org confirms your keys.", ok=False)
+                "No API keys saved yet. The app unlocks once your keys are saved.", ok=False)
             if show_popup:
                 self.show_api_keys_dialog()
             return False
+        self._set_locked(False, show_settings=False)
         self._start_saved_key_check()
-        return False
+        return True
+
+    def _cancel_key_retry(self) -> None:
+        pending = getattr(self, "_key_retry_after", None)
+        self._key_retry_after = None
+        if pending is not None:
+            try:
+                self.after_cancel(pending)
+            except Exception:
+                pass
 
     def _start_saved_key_check(self) -> None:
+        self._cancel_key_retry()
         if self._key_checking:
             return
         s3 = grab_archive_credentials().get("s3") or {}
         access, secret = s3.get("access", ""), s3.get("secret", "")
+        if not access or not secret:
+            return
         self._key_checking = True
-        self._key_state = "checking"
-        self._set_locked(True, show_settings=False)
-        self._set_archive_status("Checking your saved keys with archive.org...", ok=None)
+        if self._key_state != "unverified":
+            self._key_state = "checking"
+        attempt = getattr(self, "_key_attempts", 0) + 1
+        self._set_archive_status("Checking your saved keys with archive.org..."
+                                 + (f" (try {attempt})" if attempt > 1 else ""), ok=None)
 
         def worker():
             result, name, message = verify_archive_s3_keys(access, secret)
@@ -3546,28 +3761,40 @@ class ArchiveGUI(ctk.CTk):
         if result == KEYS_OK:
             save_archive_s3_keys(access, secret, screenname=name, verified=True)
             self._refresh_archive_credentials()
+            attempts = getattr(self, "_key_attempts", 0)
+            self._key_attempts = 0
             self._unlock_after_key_check(message)
-            log_event("Archive.org API keys verified.")
+            log_event("Archive.org API keys verified."
+                      + (f" (after {attempts + 1} tries)" if attempts else ""))
             return
-        if result != KEYS_REJECTED and archive_keys_were_verified():
-            # archive.org accepted these exact keys before and just can't be reached now.
-            self._unlock_after_key_check(
-                f"{message} Using the keys archive.org accepted last time.")
-            log_event(f"Archive.org key check skipped, using previously verified keys: {message}")
-            return
+
+        # Not confirmed this time. The app stays usable with the saved keys and the
+        # check runs again later, until archive.org confirms them.
+        self._key_attempts = attempts = getattr(self, "_key_attempts", 0) + 1
+        self._key_state = "unverified"
+        self._set_locked(False, show_settings=False)
+        delay = min(self.KEY_RETRY_MAX_SECONDS, self.KEY_RETRY_FIRST_SECONDS * 2 ** (attempts - 1))
+        if delay < 60:
+            when = f"{delay} second{'s' if delay != 1 else ''}"
+        else:
+            when = f"{delay // 60} minute{'s' if delay >= 120 else ''}"
         if result == KEYS_REJECTED:
             forget_archive_key_verification()
-            text = f"{message} Grab a fresh pair of keys and press Save."
+            text = (f"{message} Trying again in {when}. If this keeps happening, grab a fresh "
+                    "pair of keys and press Save.")
+        elif archive_keys_were_verified():
+            text = (f"{message} Using the keys archive.org accepted last time; "
+                    f"checking again in {when}.")
         else:
-            text = (f"{message} Your keys have not been confirmed yet, so the app stays "
-                    "locked. Check your internet connection and press Save to try again.")
-        self._key_state = "locked"
-        self._set_locked(True)
-        self._set_archive_status(text, ok=False)
-        log_event(f"Archive.org key check failed: {message}")
-        self.show_api_keys_dialog(text)
+            text = f"{message} Your saved keys are being used for now; checking again in {when}."
+        self._set_archive_status(text, ok=False if result == KEYS_REJECTED else None)
+        # The first failure and then every 10th go to the log, so a long outage doesn't flood it.
+        if attempts == 1 or attempts % 10 == 0:
+            log_event(f"Archive.org key check failed (try {attempts}), retrying in {when}: {message}")
+        self._key_retry_after = self.after(delay * 1000, self._start_saved_key_check)
 
     def _unlock_after_key_check(self, text: str) -> None:
+        self._cancel_key_retry()
         self._key_state = "ok"
         self._set_locked(False)
         self._set_archive_status(text, ok=True)
@@ -3622,17 +3849,11 @@ class ArchiveGUI(ctk.CTk):
             pass
 
     def require_api_keys(self) -> bool:
-        if self._key_state == "ok":
+        # Saved keys are enough to use the app, checked or not (they are re-checked in
+        # the background until archive.org confirms them). Only no keys at all stops it.
+        if self._key_state in ("ok", "checking", "unverified") and has_archive_keys():
             return True
-        if self._key_state == "checking":
-            try:
-                from tkinter import messagebox
-                messagebox.showinfo("Checking API Keys",
-                                    "Still checking your archive.org keys. Try again in a moment.",
-                                    parent=self)
-            except Exception:
-                pass
-            return False
+        self._key_state = "locked"
         self._set_locked(True)
         self.show_api_keys_dialog()
         return False
@@ -3645,6 +3866,8 @@ class ArchiveGUI(ctk.CTk):
             return
 
         self.current_tab = name
+        if getattr(self, "_sidebar", None) is not None:
+            self._sidebar.select(name, current_accent())
 
         catalog_views = [tab.view for tab in self.catalog_tabs.values()]
         for frame in (self.library_view, *catalog_views, self.downloads_view, self.collections_view,
@@ -3799,7 +4022,7 @@ class ArchiveGUI(ctk.CTk):
         self.add_collection_btn._accent_locked = True
         self.add_collection_btn.pack(side="left", padx=(8, 0))
 
-        self.collection_hint_lbl = ctk.CTkLabel(action_row, text="", text_color="#00FF40",
+        self.collection_hint_lbl = ctk.CTkLabel(action_row, text="", text_color=theme.SUCCESS,
                                                 font=ctk.CTkFont(size=11))
         self.collection_hint_lbl.pack(side="left", padx=(10, 0))
 
@@ -4019,7 +4242,7 @@ class ArchiveGUI(ctk.CTk):
 
     def _set_ftp_status(self, text: str, error: bool = False):
         try:
-            self.ftp_status_lbl.configure(text=text, text_color="#d97070" if error else "green")
+            self.ftp_status_lbl.configure(text=text, text_color=theme.ERROR if error else theme.SUCCESS)
         except Exception:
             pass
 
@@ -4120,7 +4343,7 @@ class ArchiveGUI(ctk.CTk):
 
     def _set_hdd_status(self, text: str, error: bool = False):
         try:
-            self.hdd_status_lbl.configure(text=text, text_color="#d97070" if error else "green")
+            self.hdd_status_lbl.configure(text=text, text_color=theme.ERROR if error else theme.SUCCESS)
         except Exception:
             pass
 
@@ -4161,7 +4384,7 @@ class ArchiveGUI(ctk.CTk):
     # Cover art area. Xbox 360 box art is 219x300, so 120x165 shows it with no bars.
     COVER_MAX_W = 120
     COVER_MAX_H = 165
-    COVER_EMPTY_COLOR = ("gray85", "gray25")
+    COVER_EMPTY_COLOR = theme.PLACEHOLDER
 
     def _clear_cover(self, text: str = "No Cover"):
         if getattr(self.cover_label, "image", None) is None and self.cover_label.cget("text") == text:
@@ -4191,9 +4414,9 @@ class ArchiveGUI(ctk.CTk):
 
     # Text colour of the XEFU line (green like the "ISO conversion disabled..." note).
     _XEFU_LINE_STYLES = {
-        "works": "#00FF40",
-        "broken": "#FFA500",
-        "unknown": "gray",
+        "works": theme.SUCCESS,
+        "broken": theme.WARNING,
+        "unknown": theme.MUTED,
     }
 
     def _set_xefu_line(self, text, kind: str = "unknown"):
@@ -4248,7 +4471,7 @@ class ArchiveGUI(ctk.CTk):
         note = ctk.CTkLabel(
             self.action_sub,
             text="Format and destination asked once for all",
-            text_color="#00FF40",
+            text_color=theme.SUCCESS,
         )
         note.pack(side="left", padx=5)
         self.conversion_widgets.append(note)
@@ -4298,7 +4521,7 @@ class ArchiveGUI(ctk.CTk):
 
         if entry.allow_iso_conversion and is_multi_disc_play_name(entry.name):
             self.conversion_var.set("2")
-            lbl = ctk.CTkLabel(self.action_sub, text_color="#00FF40",
+            lbl = ctk.CTkLabel(self.action_sub, text_color=theme.SUCCESS,
                                text="Play disc - auto converted to GOD")
             lbl.pack(side="left", padx=(0, 5))
             self.conversion_widgets.append(lbl)
@@ -4323,19 +4546,19 @@ class ArchiveGUI(ctk.CTk):
             self.conversion_var.set("3")
             if is_install_disc_name(entry.name) and is_dlc_disc_name(entry.name):
                 info_text = "DLC disc - auto converted"
-                info_color = "#00FF40"
+                info_color = theme.SUCCESS
             elif is_install_disc_name(entry.name):
                 info_text = "Install disc - auto converted"
-                info_color = "#00FF40"
+                info_color = theme.SUCCESS
             elif entry_is_content(entry):
                 info_text = "Title ID content - no conversion needed"
-                info_color = "#00FF40"
+                info_color = theme.SUCCESS
             elif is_og_xbox_entry(entry):
                 info_text = ""            # OG Xbox games show their XEFU line instead
-                info_color = "#00FF40"
+                info_color = theme.SUCCESS
             else:
                 info_text = "Just download - no conversion"
-                info_color = "#00FF40"
+                info_color = theme.SUCCESS
             if info_text:
                 info_lbl = ctk.CTkLabel(self.action_sub, text=info_text, text_color=info_color)
                 info_lbl.pack(side="left", padx=5)
@@ -4530,11 +4753,11 @@ class ArchiveGUI(ctk.CTk):
         if footer is None:
             footer = ctk.CTkFrame(self.downloads_scroll, fg_color="transparent")
             footer.grid_columnconfigure(0, weight=1)
-            footer.count_lbl = ctk.CTkLabel(footer, text="", text_color="gray", anchor="w")
+            footer.count_lbl = ctk.CTkLabel(footer, text="", text_color=theme.MUTED, anchor="w")
             footer.count_lbl.grid(row=0, column=0, sticky="w", padx=10)
-            ctk.CTkButton(footer, text="Cancel All Queued", width=130, height=24,
-                          fg_color="#b53737", hover_color="#8c2929",
-                          command=self.cancel_queued_downloads).grid(row=0, column=1, sticky="e", padx=10)
+            theme.tonal(ctk.CTkButton(footer, text="Cancel All Queued", width=130, height=24,
+                                      command=self.cancel_queued_downloads),
+                        "#b53737", current_accent()).grid(row=0, column=1, sticky="e", padx=10)
             footer.pack(fill="x", pady=5, padx=5)
             self._dl_footer = footer
         footer.count_lbl.configure(
@@ -4557,6 +4780,7 @@ class ArchiveGUI(ctk.CTk):
                 break
 
         if row is not None:
+            row._listing_row = False
             row.entry = entry
             if row.is_active and row.cancel_event is not None and row in self._live_download_rows():
                 job.cancel_event = row.cancel_event      # queued twice: both share the row's Cancel
@@ -5092,8 +5316,7 @@ class ArchiveGUI(ctk.CTk):
                 def not_uploaded(d=dl_item):
                     d.is_active = False
                     try:
-                        if d.cancel_event and d.cancel_btn.winfo_exists():
-                            d.cancel_btn.pack_forget()
+                        d.hide_cancel()
                     except Exception:
                         pass
                     d.status_lbl.configure(text="Downloaded - not uploaded (name too long, not renamed)")
@@ -5140,8 +5363,7 @@ class ArchiveGUI(ctk.CTk):
         def finish(d=dl_item, ok=ok, message=message, deleted=deleted, remote_dir=landed):
             d.is_active = False
             try:
-                if d.cancel_event and d.cancel_btn.winfo_exists():
-                    d.cancel_btn.pack_forget()
+                d.hide_cancel()
             except Exception:
                 pass
             if ok:
@@ -5168,6 +5390,7 @@ class ArchiveGUI(ctk.CTk):
             downloads_header, text="Refresh", width=90, height=26,
             command=self.refresh_downloads_action,
         )
+        theme.tonal(self.refresh_downloads_btn, theme.ACCENT, current_accent())
         self.refresh_downloads_btn.grid(row=0, column=2, sticky="e")
 
         # Only shown while downloads are running. Unticked the tab lists the queue,
@@ -5187,11 +5410,13 @@ class ArchiveGUI(ctk.CTk):
         self.downloads_pager.grid(row=0, column=0, sticky="w")
         self.downloads_prev_btn = ctk.CTkButton(self.downloads_pager, text="< Prev", width=70, height=26,
                                                 command=lambda: self._downloads_page_step(-1))
+        theme.tonal(self.downloads_prev_btn, theme.ACCENT, current_accent())
         self.downloads_prev_btn.pack(side="left")
         self.downloads_next_btn = ctk.CTkButton(self.downloads_pager, text="Next >", width=70, height=26,
                                                 command=lambda: self._downloads_page_step(1))
+        theme.tonal(self.downloads_next_btn, theme.ACCENT, current_accent())
         self.downloads_next_btn.pack(side="left", padx=6)
-        self.downloads_pager_lbl = ctk.CTkLabel(self.downloads_pager, text="", text_color="gray",
+        self.downloads_pager_lbl = ctk.CTkLabel(self.downloads_pager, text="", text_color=theme.MUTED,
                                                 font=ctk.CTkFont(size=11), anchor="w")
         self.downloads_pager_lbl.pack(side="left", padx=(6, 0))
         self.downloads_pager.grid_remove()
@@ -5232,29 +5457,43 @@ class ArchiveGUI(ctk.CTk):
     def _downloaded_items(self) -> list:
         """Everything finished on disk as (row name, status, stem), in the order the tab lists it."""
         items, names, stems = [], set(), set()
-        if DOWNLOAD_DIR.exists():
-            for path in sorted(DOWNLOAD_DIR.iterdir(), key=lambda p: p.name.upper()):
-                if path.is_file() and path.suffix.lower() != ".part":
-                    stem = path.stem
-                    if path.name not in names and stem not in stems:
-                        items.append((path.name, "Downloaded", stem))
-                        names.add(path.name)
-                        stems.add(stem)
+        downloaded = []
+        try:
+            with os.scandir(DOWNLOAD_DIR) as it:
+                downloaded = [(e.name, e.is_file()) for e in it]
+        except OSError:
+            pass
+        # "<stem>.<anything>" for every downloaded file, so an extracted folder finds
+        # its archive with a lookup instead of searching the downloads folder each time.
+        by_prefix: dict = {}
+        for name, _is_file in downloaded:
+            dot = name.find(".")
+            while dot != -1:
+                by_prefix.setdefault(name[:dot].lower(), []).append(name)   # Windows names ignore case
+                dot = name.find(".", dot + 1)
 
-        if EXTRACT_DIR.exists():
-            for path in sorted(EXTRACT_DIR.iterdir(), key=lambda p: p.name.upper()):
-                if path.is_dir():
-                    stem = path.name
-                    if stem not in stems:
-                        matched_name = stem + ".zip"
-                        archive_candidates = list(DOWNLOAD_DIR.glob(f"{stem}.*"))
-                        if archive_candidates:
-                            matched_name = archive_candidates[0].name
+        for name, is_file in sorted(downloaded, key=lambda d: d[0].upper()):
+            if is_file and not name.lower().endswith(".part"):
+                stem = Path(name).stem
+                if name not in names and stem not in stems:
+                    items.append((name, "Downloaded", stem))
+                    names.add(name)
+                    stems.add(stem)
 
-                        if matched_name not in names:
-                            items.append((matched_name, "Extracted", stem))
-                            names.add(matched_name)
-                            stems.add(stem)
+        extracted = []
+        try:
+            with os.scandir(EXTRACT_DIR) as it:
+                extracted = [e.name for e in it if e.is_dir()]
+        except OSError:
+            pass
+        for stem in sorted(extracted, key=str.upper):
+            if stem not in stems:
+                candidates = by_prefix.get(stem.lower())
+                matched_name = min(candidates) if candidates else stem + ".zip"
+                if matched_name not in names:
+                    items.append((matched_name, "Extracted", stem))
+                    names.add(matched_name)
+                    stems.add(stem)
         return items
 
     def refresh_downloaded_items(self, _items: list | None = None):
@@ -5269,8 +5508,11 @@ class ArchiveGUI(ctk.CTk):
         wanted = items[self._dl_page * size:(self._dl_page + 1) * size] if self._dl_paged else items
         self._dl_page_names = [name for name, _status, _stem in wanted]
 
+        # Idle rows for files on other pages are handed to this page's files rather
+        # than destroyed and rebuilt: building a row is the slow part of a page turn.
+        # Anything queued, downloading or busy keeps its row.
+        spare = []
         if self._dl_paged:
-            # Rows for files on other pages go; anything queued, downloading or busy stays.
             keep_names = set(self._dl_page_names)
             keep_stems = {stem for _name, _status, stem in wanted}
             live_rows = self._live_download_rows()
@@ -5279,34 +5521,46 @@ class ArchiveGUI(ctk.CTk):
                     continue
                 if row.raw_filename in keep_names or Path(row.raw_filename).stem in keep_stems:
                     continue
-                self._destroy_download_row(row)
+                if getattr(row, "_listing_row", False):
+                    spare.append(row)
+                else:
+                    self._destroy_download_row(row)
 
-        rows = self._download_rows()
+        rows = [r for r in self._download_rows() if r not in spare]
         existing_filenames = {w.raw_filename for w in rows}
         processed_stems = {Path(w.raw_filename).stem for w in rows}
 
-        # Rows are slow to build, so a long list is built a few at a time and the window stays usable.
+        # New rows are slow to build, so a long list is built a few at a time and the window stays usable.
         started = time.perf_counter()
         built = 0
         finished = True
         for name, status, stem in wanted:
             if name in existing_filenames or stem in processed_stems:
                 continue
-            if built >= 3 and (time.perf_counter() - started) * 1000.0 >= 45.0:
-                finished = False
-                break
-            item_frame = DownloadItemFrame(self.downloads_scroll, name,
-                                           entry=self._entry_for_filename(name))
+            entry = self._entry_for_filename(name)
+            if spare:
+                item_frame = spare.pop(0)
+                item_frame.rebind(name, entry=entry)
+            else:
+                if built >= 3 and (time.perf_counter() - started) * 1000.0 >= 45.0:
+                    finished = False
+                    break
+                item_frame = DownloadItemFrame(self.downloads_scroll, name, entry=entry)
+                built += 1
+            item_frame._listing_row = True
             item_frame.update_progress(100, status)
             item_frame.check_iso_and_files()
             try:
-                if item_frame.winfo_exists():
+                if item_frame.winfo_exists() and not item_frame.winfo_manager():
                     item_frame.pack(fill="x", pady=5, padx=5)
             except tk.TclError:
                 pass
             existing_filenames.add(name)
             processed_stems.add(stem)
-            built += 1
+
+        if finished:
+            for row in spare:              # this page has fewer files than the last one
+                self._destroy_download_row(row)
 
         self._dl_total, self._dl_pages = total, pages
         self._arrange_download_rows()
@@ -5321,11 +5575,16 @@ class ArchiveGUI(ctk.CTk):
             return
         first = self._dl_page * DOWNLOAD_PAGE_SIZE + 1
         last = min(total, first + DOWNLOAD_PAGE_SIZE - 1)
-        self.downloads_pager_lbl.configure(
-            text=f"Downloaded files {first:,}-{last:,} of {total:,}  |  page {self._dl_page + 1} of {pages}")
-        self.downloads_prev_btn.configure(state="normal" if self._dl_page > 0 else "disabled")
-        self.downloads_next_btn.configure(state="normal" if self._dl_page < pages - 1 else "disabled")
-        self.downloads_pager.grid()
+        text = f"Downloaded files {first:,}-{last:,} of {total:,}  |  page {self._dl_page + 1} of {pages}"
+        if self.downloads_pager_lbl.cget("text") != text:
+            self.downloads_pager_lbl.configure(text=text)
+        for button, enabled in ((self.downloads_prev_btn, self._dl_page > 0),
+                                (self.downloads_next_btn, self._dl_page < pages - 1)):
+            state = "normal" if enabled else "disabled"
+            if button.cget("state") != state:
+                button.configure(state=state)
+        if not self.downloads_pager.winfo_manager():
+            self.downloads_pager.grid()
 
     def _downloads_page_step(self, step: int) -> None:
         self._dl_page = max(0, self._dl_page + step)
@@ -5335,7 +5594,7 @@ class ArchiveGUI(ctk.CTk):
         except Exception:
             pass
 
-    def _set_bulk_status(self, text: str, color: str = "gray"):
+    def _set_bulk_status(self, text: str, color: str = theme.MUTED):
         try:
             self.bulk_status_lbl.configure(text=text, text_color=color)
         except Exception:
@@ -5346,7 +5605,7 @@ class ArchiveGUI(ctk.CTk):
             return
         self._bulk_running = True
         self._set_bulk_buttons("disabled")
-        self._set_bulk_status("Scanning...", "gray")
+        self._set_bulk_status("Scanning...", theme.MUTED)
         threading.Thread(target=self._bulk_worker, args=(mode,), daemon=True).start()
 
     def _set_bulk_buttons(self, state: str):
@@ -5368,12 +5627,12 @@ class ArchiveGUI(ctk.CTk):
 
         if kind == "hdd":
             if not self.hdd_online:
-                self._set_bulk_status("No hard drive mounted - check Settings.", "#d97070")
+                self._set_bulk_status("No hard drive mounted - check Settings.", theme.ERROR)
                 return
             title, where = "Upload All to HDD", self.hdd_config.label
         else:
             if not self.ftp_online:
-                self._set_bulk_status("FTP is not connected - check Settings.", "#d97070")
+                self._set_bulk_status("FTP is not connected - check Settings.", theme.ERROR)
                 return
             title, where = "Upload All via FTP", self.ftp_config.host
 
@@ -5398,7 +5657,7 @@ class ArchiveGUI(ctk.CTk):
 
         self._bulk_running = True
         self._set_bulk_buttons("disabled")
-        self._set_bulk_status("Checking names...", "gray")
+        self._set_bulk_status("Checking names...", theme.MUTED)
         threading.Thread(target=self._bulk_check_names,
                          args=(kind, mode, remote_dir), daemon=True).start()
 
@@ -5418,7 +5677,7 @@ class ArchiveGUI(ctk.CTk):
         renames: dict = {}
 
         def start():
-            self._set_bulk_status("Scanning...", "gray")
+            self._set_bulk_status("Scanning...", theme.MUTED)
             threading.Thread(target=self._bulk_upload_worker,
                              args=(kind, mode, remote_dir, renames), daemon=True).start()
 
@@ -5444,12 +5703,12 @@ class ArchiveGUI(ctk.CTk):
             self._bulk_finished()
             self._set_bulk_status(
                 f"{where} Upload All cancelled - the rename window was closed. Nothing was uploaded.",
-                "#d97070")
+                theme.ERROR)
 
         def ask():
             self._set_bulk_status(
                 f"{len(too_long)} name{'s are' if len(too_long) != 1 else ' is'} too long - "
-                f"waiting for the rename prompt...", "gray")
+                f"waiting for the rename prompt...", theme.MUTED)
             try:
                 HddRenameDialog(self, [name for _game, name in too_long], on_pick, taken=taken,
                                 on_finished=answered,
@@ -5541,11 +5800,11 @@ class ArchiveGUI(ctk.CTk):
             if failed:
                 summary += f", {failed} failed"
             log_event(f"=== {summary} ===")
-            color = "#d97070" if failed else "green"
+            color = theme.ERROR if failed else theme.SUCCESS
             post_ui(lambda t=summary, c=color: self._set_bulk_status(t, c))
         except Exception as exc:
             log_event(f"{where} Upload All error: {exc}")
-            post_ui(lambda e=exc, w=where: self._set_bulk_status(f"{w} Upload All error: {e}", "#d97070"))
+            post_ui(lambda e=exc, w=where: self._set_bulk_status(f"{w} Upload All error: {e}", theme.ERROR))
         finally:
             self._bulk_running = False      # here too: after an app switch the window is gone
             post_ui(self._bulk_finished)
@@ -5595,11 +5854,11 @@ class ArchiveGUI(ctk.CTk):
             if failed:
                 summary += f", {failed} failed"
             log_event(f"=== {summary} ===")
-            color = "#d97070" if failed else "green"
+            color = theme.ERROR if failed else theme.SUCCESS
             post_ui(lambda t=summary, c=color: self._set_bulk_status(t, c))
         except Exception as exc:
             log_event(f"{label} All error: {exc}")
-            post_ui(lambda e=exc: self._set_bulk_status(f"{label} All error: {e}", "#d97070"))
+            post_ui(lambda e=exc: self._set_bulk_status(f"{label} All error: {e}", theme.ERROR))
         finally:
             self._bulk_running = False      # here too: after an app switch the window is gone
             post_ui(self._bulk_finished)
@@ -5634,7 +5893,7 @@ class ArchiveGUI(ctk.CTk):
         self._collections_filter = "all"
         self._make_kind_filter(header, self._on_collections_filter).grid(row=0, column=3, padx=(16, 0))
 
-        self.collections_status_lbl = ctk.CTkLabel(header, text="", text_color="gray",
+        self.collections_status_lbl = ctk.CTkLabel(header, text="", text_color=theme.MUTED,
                                                    font=ctk.CTkFont(size=11), anchor="w")
         self.collections_status_lbl.grid(row=0, column=4, sticky="ew", padx=(12, 0))
 
@@ -5654,7 +5913,7 @@ class ArchiveGUI(ctk.CTk):
     def _set_collections_status(self, text: str, error: bool = False):
         try:
             self.collections_status_lbl.configure(
-                text=text, text_color="#d97070" if error else "gray")
+                text=text, text_color=theme.ERROR if error else theme.MUTED)
         except Exception:
             pass
 
@@ -5674,7 +5933,7 @@ class ArchiveGUI(ctk.CTk):
             setattr(self, slot, None)
         if text is None:
             return
-        label = ctk.CTkLabel(scroll, text_color="gray", text=text, **label_options)
+        label = ctk.CTkLabel(scroll, text_color=theme.MUTED, text=text, **label_options)
         label.pack(pady=30, padx=10, anchor="w")
         setattr(self, slot, (text, label))
 
@@ -5736,7 +5995,7 @@ class ArchiveGUI(ctk.CTk):
             if members or kind_filter == kind:
                 groups.append((kind, members))
         if not groups:
-            ctk.CTkLabel(frame, text="Nothing in here yet.", text_color="gray",
+            ctk.CTkLabel(frame, text="Nothing in here yet.", text_color=theme.MUTED,
                          anchor="w").grid(row=0, column=0, sticky="w", padx=10, pady=8)
             return
 
@@ -5748,7 +6007,7 @@ class ArchiveGUI(ctk.CTk):
             row += 1
             if not members:
                 ctk.CTkLabel(frame, text=f"No {ITEM_KIND_LABELS[kind].lower()} in here.",
-                             text_color="gray", anchor="w").grid(
+                             text_color=theme.MUTED, anchor="w").grid(
                     row=row, column=0, sticky="w", padx=10, pady=(0, 8))
                 row += 1
                 continue
@@ -5826,11 +6085,9 @@ class ArchiveGUI(ctk.CTk):
             budget, at_least, pause = self._card_pace("collections")
             finished = sync_cards(self.collections_scroll, self._collection_cards, items, order,
                                   lambda key: self._build_collection_card(by_key[key]),
-                                  budget_ms=budget, min_build=at_least)
-            for key in order:
-                built = self._collection_cards.get(key)
-                if built is not None:
-                    self._update_collection_card(built[1], by_key[key])
+                                  budget_ms=budget, min_build=at_least,
+                                  # cards are only built once they scroll into view
+                                  fill=lambda key, card: self._update_collection_card(card, by_key[key]))
             if not finished:
                 self._collections_after = self.after(pause, self.refresh_collections_view)
         except tk.TclError:
@@ -5850,13 +6107,13 @@ class ArchiveGUI(ctk.CTk):
         ctk.CTkLabel(head, text=collection.name, font=self._card_font("title"),
                      anchor="w").grid(row=0, column=0, sticky="w")
 
-        meta_lbl = ctk.CTkLabel(head, text="", text_color="gray", font=self._card_font("meta"),
+        meta_lbl = ctk.CTkLabel(head, text="", text_color=theme.MUTED, font=self._card_font("meta"),
                                 anchor="w")
         meta_lbl.grid(row=1, column=0, sticky="w")
 
         description_lbl = None
         if collection.description:
-            description_lbl = ctk.CTkLabel(head, text="", text_color="gray",
+            description_lbl = ctk.CTkLabel(head, text="", text_color=theme.MUTED,
                                            font=self._card_font("body"), anchor="w", wraplength=620,
                                            justify="left")
             description_lbl.grid(row=2, column=0, sticky="w", pady=(4, 0))
@@ -5967,7 +6224,7 @@ class ArchiveGUI(ctk.CTk):
         if games is None:
             return
 
-        games_frame = ctk.CTkFrame(card, fg_color=("gray92", "gray17"))
+        games_frame = ctk.CTkFrame(card, fg_color=theme.SURFACE_2)
         games_frame.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 12))
         games_frame.grid_columnconfigure(0, weight=1)
         parts["games_frame"] = games_frame
@@ -6313,7 +6570,7 @@ class ArchiveGUI(ctk.CTk):
         self._community_filter = "all"
         self._make_kind_filter(header, self._on_community_filter).grid(row=0, column=2, padx=(8, 0))
 
-        self.community_status_lbl = ctk.CTkLabel(header, text="", text_color="gray",
+        self.community_status_lbl = ctk.CTkLabel(header, text="", text_color=theme.MUTED,
                                                  font=ctk.CTkFont(size=11), anchor="w")
         self.community_status_lbl.grid(row=0, column=3, sticky="ew", padx=(12, 0))
 
@@ -6329,7 +6586,7 @@ class ArchiveGUI(ctk.CTk):
     def _set_community_status(self, text: str, error: bool = False):
         try:
             self.community_status_lbl.configure(
-                text=text, text_color="#d97070" if error else "gray")
+                text=text, text_color=theme.ERROR if error else theme.MUTED)
         except Exception:
             pass
 
@@ -6504,11 +6761,9 @@ class ArchiveGUI(ctk.CTk):
             budget, at_least, pause = self._card_pace("community")
             finished = sync_cards(self.community_scroll, self._community_cards, items, visible,
                                   lambda key: self._build_community_card(by_key[key]),
-                                  budget_ms=budget, min_build=at_least)
-            for key in visible:
-                built = self._community_cards.get(key)
-                if built is not None:
-                    self._update_community_card(built[1], by_key[key])
+                                  budget_ms=budget, min_build=at_least,
+                                  # cards are only built once they scroll into view
+                                  fill=lambda key, card: self._update_community_card(card, by_key[key]))
             if not finished:
                 self._community_after = self.after(pause, self._render_community_list)
         except tk.TclError:
@@ -6528,13 +6783,13 @@ class ArchiveGUI(ctk.CTk):
         name_lbl = ctk.CTkLabel(head, text="", font=self._card_font("title"), anchor="w")
         name_lbl.grid(row=0, column=0, sticky="w")
 
-        meta_lbl = ctk.CTkLabel(head, text="", text_color="gray", font=self._card_font("meta"),
+        meta_lbl = ctk.CTkLabel(head, text="", text_color=theme.MUTED, font=self._card_font("meta"),
                                 anchor="w")
         meta_lbl.grid(row=1, column=0, sticky="w")
 
         description_lbl = None
         if entry.description:
-            description_lbl = ctk.CTkLabel(head, text="", text_color="gray",
+            description_lbl = ctk.CTkLabel(head, text="", text_color=theme.MUTED,
                                            font=self._card_font("body"), anchor="w", wraplength=620,
                                            justify="left")
             description_lbl.grid(row=2, column=0, sticky="w", pady=(4, 0))
@@ -6596,7 +6851,7 @@ class ArchiveGUI(ctk.CTk):
                 button.configure(state="disabled" if busy else "normal")
             if busy:
                 parts["busy_lbl"] = ctk.CTkLabel(parts["buttons"], text="Fetching...",
-                                                 text_color="gray", font=self._card_font("meta"))
+                                                 text_color=theme.MUTED, font=self._card_font("meta"))
                 parts["busy_lbl"].pack(side="left", padx=(10, 0))
             elif parts["busy_lbl"] is not None:
                 parts["busy_lbl"].destroy()
@@ -6631,13 +6886,13 @@ class ArchiveGUI(ctk.CTk):
         if games is None:
             return
 
-        games_frame = ctk.CTkFrame(card, fg_color=("gray92", "gray17"))
+        games_frame = ctk.CTkFrame(card, fg_color=theme.SURFACE_2)
         games_frame.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 12))
         games_frame.grid_columnconfigure(0, weight=1)
         parts["games_frame"] = games_frame
 
         if detail is None:
-            ctk.CTkLabel(games_frame, text="Loading the list...", text_color="gray",
+            ctk.CTkLabel(games_frame, text="Loading the list...", text_color=theme.MUTED,
                          anchor="w").grid(row=0, column=0, sticky="w", padx=10, pady=8)
             return
 
@@ -6978,7 +7233,7 @@ class ArchiveGUI(ctk.CTk):
             value_lbl = ctk.CTkLabel(knobs, text="", width=115, anchor="w")
             value_lbl.grid(row=i * 2, column=2, sticky="w", pady=(10, 0))
 
-            ctk.CTkLabel(knobs, text=spec.help_text, text_color="gray", font=ctk.CTkFont(size=11),
+            ctk.CTkLabel(knobs, text=spec.help_text, text_color=theme.MUTED, font=ctk.CTkFont(size=11),
                          wraplength=575, justify="left", anchor="w").grid(
                 row=i * 2 + 1, column=0, columnspan=3, sticky="w", pady=(1, 0))
 
@@ -6993,7 +7248,7 @@ class ArchiveGUI(ctk.CTk):
         )
         self.reset_settings_btn.pack(anchor="w", pady=(15, 0))
 
-        self.settings_status_lbl = ctk.CTkLabel(self.settings_view, text="", text_color="gray",
+        self.settings_status_lbl = ctk.CTkLabel(self.settings_view, text="", text_color=theme.MUTED,
                                                 wraplength=600, justify="left")
         self.settings_status_lbl.pack(anchor="w", pady=(6, 10))
         
@@ -7009,7 +7264,7 @@ class ArchiveGUI(ctk.CTk):
         self.refresh_index_btn = ctk.CTkButton(self.settings_view, text="Refresh Library Index", command=self.refresh_index_action)
         self.refresh_index_btn.pack(anchor="w")
 
-        self.refresh_status_lbl = ctk.CTkLabel(self.settings_view, text=f"{len(self.index.entries)} files in library.", text_color="gray")
+        self.refresh_status_lbl = ctk.CTkLabel(self.settings_view, text=f"{len(self.index.entries)} files in library.", text_color=theme.MUTED)
         self.refresh_status_lbl.pack(anchor="w", pady=(5, 0))
         
         self.update_section_lbl = ctk.CTkLabel(self.settings_view, text="Updates",
@@ -7033,7 +7288,7 @@ class ArchiveGUI(ctk.CTk):
         self.install_update_btn.pack(side="left", padx=(10, 0))
         self.install_update_btn.pack_forget()
 
-        self.update_status_lbl = ctk.CTkLabel(self.settings_view, text="", text_color="gray",
+        self.update_status_lbl = ctk.CTkLabel(self.settings_view, text="", text_color=theme.MUTED,
                                               wraplength=600, justify="left")
         self.update_status_lbl.pack(anchor="w", pady=(6, 15))
 
@@ -7048,7 +7303,7 @@ class ArchiveGUI(ctk.CTk):
             wraplength=600,
             justify="left",
         ).pack(anchor="w", pady=(0, 5))
-        self.archive_support_lbl = ctk.CTkLabel(self.settings_view, text="", text_color="gray",
+        self.archive_support_lbl = ctk.CTkLabel(self.settings_view, text="", text_color=theme.MUTED,
                                                wraplength=600, justify="left")
         self.archive_support_lbl.pack(anchor="w", pady=(0, 15))
         try:
@@ -7056,9 +7311,9 @@ class ArchiveGUI(ctk.CTk):
         except Exception as exc:
             problems = [str(exc)]
         if problems:
-            self.archive_support_lbl.configure(text="\n".join(problems), text_color="orange")
+            self.archive_support_lbl.configure(text="\n".join(problems), text_color=theme.WARNING)
         else:
-            self.archive_support_lbl.configure(text="zip, 7z and rar support: ready", text_color="green")
+            self.archive_support_lbl.configure(text="zip, 7z and rar support: ready", text_color=theme.SUCCESS)
 
     def setup_archive_auth_section(self):
         creds = grab_archive_credentials()
@@ -7103,12 +7358,12 @@ class ArchiveGUI(ctk.CTk):
             self._set_archive_status("Checking your saved keys with archive.org...", ok=None)
         else:
             self._set_archive_status(
-                "No API keys saved yet. The app unlocks once archive.org confirms your keys.", ok=False)
+                "No API keys saved yet. The app unlocks once your keys are saved.", ok=False)
 
     def _set_archive_status(self, text: str, ok: bool | None = True) -> None:
         """ok=True green, ok=False red, ok=None grey (still checking)."""
         self._archive_status = (text, ok)
-        color = "gray" if ok is None else ("green" if ok else "#d97070")
+        color = theme.MUTED if ok is None else (theme.SUCCESS if ok else theme.ERROR)
         try:
             self.archive_status_lbl.configure(text=text, text_color=color)
         except Exception:
@@ -7163,21 +7418,30 @@ class ArchiveGUI(ctk.CTk):
         if result == KEYS_OK:
             save_archive_s3_keys(access, secret, screenname=name, verified=True)
             self._refresh_archive_credentials()
+            self._key_attempts = 0
             self._unlock_after_key_check(f"{message} Keys saved and the app is unlocked.")
             log_event("Archive.org API keys verified and saved.")
             return
         if result == KEYS_REJECTED:
             text = (f"{message} Nothing was saved. Make sure you copied both keys from "
                     "the Grab API Keys page.")
-        else:
-            text = (f"{message} Nothing was saved - the keys have to be confirmed by "
-                    "archive.org before the app unlocks.")
-        self._set_archive_status(text, ok=False)
-        log_event(f"Archive.org key check failed: {message}")
+            self._set_archive_status(text, ok=False)
+            log_event(f"Archive.org key check failed: {message}")
+            return
+        # archive.org could not be reached: keep the keys, unlock, and keep checking them.
+        save_archive_s3_keys(access, secret, verified=False)
+        self._refresh_archive_credentials()
+        log_event(f"Archive.org keys saved without confirmation, will keep checking: {message}")
+        self._key_attempts = 0
+        self._key_state = "unverified"
+        self._set_locked(False, show_settings=False)
+        self._on_saved_key_check(access, secret, result, name, message)
 
     def clear_s3_keys_action(self):
         _write_archive_credentials({"cookies": [], "s3": {}, "screenname": "", "s3_verified": ""})
         self._refresh_archive_credentials()
+        self._cancel_key_retry()
+        self._key_attempts = 0
         self._key_state = "locked"
         self._set_locked(True)
         for entry in (getattr(self, "s3_access_entry", None), getattr(self, "s3_secret_entry", None)):
@@ -7253,7 +7517,7 @@ class ArchiveGUI(ctk.CTk):
         ctk.CTkLabel(
             self.settings_view,
             text=(""),
-            text_color="gray", font=ctk.CTkFont(size=11), wraplength=600, justify="left",
+            text_color=theme.MUTED, font=ctk.CTkFont(size=11), wraplength=600, justify="left",
         ).pack(anchor="w", pady=(4, 8))
 
         ftp_buttons = ctk.CTkFrame(self.settings_view, fg_color="transparent")
@@ -7267,7 +7531,7 @@ class ArchiveGUI(ctk.CTk):
                                           hover_color="#236c31", command=self.test_ftp_action)
         self.ftp_test_btn.pack(side="left", padx=(10, 0))
 
-        self.ftp_status_lbl = ctk.CTkLabel(self.settings_view, text="", text_color="gray",
+        self.ftp_status_lbl = ctk.CTkLabel(self.settings_view, text="", text_color=theme.MUTED,
                                            wraplength=600, justify="left")
         self.ftp_status_lbl.pack(anchor="w", pady=(6, 0))
 
@@ -7352,10 +7616,10 @@ class ArchiveGUI(ctk.CTk):
     def setup_hdd_section(self):
         title = "Hard Drive (direct)" if HDD_SUPPORTED else "Hard Drive (direct) - Windows only"
         ctk.CTkLabel(self.settings_view, text=title,
-                     text_color=None if HDD_SUPPORTED else "gray",
+                     text_color=None if HDD_SUPPORTED else theme.MUTED,
                      font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", pady=(25, 5))
         ctk.CTkLabel(
-            self.settings_view, justify="left", anchor="w", text_color="gray",
+            self.settings_view, justify="left", anchor="w", text_color=theme.MUTED,
             wraplength=720, font=ctk.CTkFont(size=11),
             text=("Connect your hard drive via sata or usb and transfer directly to the drive. "
                   "Xbox 360 (FATX) mode also works with devkit drives, memory units and USB "
@@ -7434,7 +7698,7 @@ class ArchiveGUI(ctk.CTk):
                                           hover_color="#236c31", command=self.test_hdd_action)
         self.hdd_test_btn.pack(side="left", padx=(10, 0))
 
-        self.hdd_status_lbl = ctk.CTkLabel(self.settings_view, text="", text_color="gray",
+        self.hdd_status_lbl = ctk.CTkLabel(self.settings_view, text="", text_color=theme.MUTED,
                                            anchor="w", justify="left", wraplength=720)
         self.hdd_status_lbl.pack(anchor="w", pady=(6, 0))
 
@@ -7459,7 +7723,7 @@ class ArchiveGUI(ctk.CTk):
                 pass
         for widget in (self.hdd_parallel_lbl,):
             try:
-                widget.configure(text_color="gray")
+                widget.configure(text_color=theme.MUTED)
             except Exception:
                 pass
         try:
@@ -7467,7 +7731,7 @@ class ArchiveGUI(ctk.CTk):
         except Exception:
             pass
         try:
-            self.hdd_status_lbl.configure(text=HDD_UNSUPPORTED_REASON, text_color="gray")
+            self.hdd_status_lbl.configure(text=HDD_UNSUPPORTED_REASON, text_color=theme.MUTED)
         except Exception:
             pass
 
@@ -7781,7 +8045,7 @@ class ArchiveGUI(ctk.CTk):
         per_row = 8
         for i, (name, value) in enumerate(ACCENT_PRESETS):
             swatch = ctk.CTkButton(
-                swatch_grid, text="", width=38, height=30, corner_radius=6,
+                swatch_grid, text="", width=38, height=30, corner_radius=6, tone=False,
                 fg_color=value, hover_color=_shade(value, _HOVER_FACTOR, 1.0),
                 border_width=0, border_color="#FFFFFF",
                 command=lambda c=value, n=name: self.apply_accent_choice(c, n),
@@ -7812,7 +8076,7 @@ class ArchiveGUI(ctk.CTk):
         )
         self.accent_reset_btn.pack(side="left", padx=(8, 0))
 
-        self.accent_status_lbl = ctk.CTkLabel(self.settings_view, text="", text_color="gray",
+        self.accent_status_lbl = ctk.CTkLabel(self.settings_view, text="", text_color=theme.MUTED,
                                               wraplength=600, justify="left")
         self.accent_status_lbl.pack(anchor="w", pady=(6, 0))
 
@@ -7836,7 +8100,7 @@ class ArchiveGUI(ctk.CTk):
         if note is None:
             preset = next((n for n, v in ACCENT_PRESETS if normalize_hex(v) == active), None)
             note = f"Accent colour: {active}" + (f" ({preset})" if preset else " (custom)")
-        self.accent_status_lbl.configure(text=note, text_color="#d97070" if error else "gray")
+        self.accent_status_lbl.configure(text=note, text_color=theme.ERROR if error else theme.MUTED)
 
     def apply_accent_choice(self, value, label: str | None = None):
         accent = normalize_hex(value)
@@ -7853,6 +8117,9 @@ class ArchiveGUI(ctk.CTk):
         set_accent(accent)
         try:
             retheme_widgets(self, previous, accent)
+            theme.retone(self, accent)
+            if getattr(self, "_sidebar", None) is not None:
+                self._sidebar.refresh(accent)
         except Exception as exc:
             print(f"Accent repaint hit a snag: {exc}")
 
@@ -7932,9 +8199,9 @@ class ArchiveGUI(ctk.CTk):
             note += f" A file needs {full_mb} MB to use all {current['max_segments']} connections."
         if self.is_downloading:
             note += " The file downloading right now keeps its current split; this takes effect from the next file on."
-            self.settings_status_lbl.configure(text=note, text_color="gray")
+            self.settings_status_lbl.configure(text=note, text_color=theme.MUTED)
         else:
-            self.settings_status_lbl.configure(text=note, text_color="green")
+            self.settings_status_lbl.configure(text=note, text_color=theme.SUCCESS)
 
     def reset_download_settings(self):
         data = load_settings()
@@ -7961,7 +8228,7 @@ class ArchiveGUI(ctk.CTk):
         save_settings(data)
         if self.downloader:
             apply_download_settings(self.downloader)
-        self.settings_status_lbl.configure(text="All download settings restored to their defaults.", text_color="green")
+        self.settings_status_lbl.configure(text="All download settings restored to their defaults.", text_color=theme.SUCCESS)
 
     def _load_whats_new(self, pending: dict) -> None:
         try:
@@ -8018,7 +8285,7 @@ class ArchiveGUI(ctk.CTk):
         self._update_checking = True
         try:
             self.check_update_btn.configure(state="disabled")
-            self.update_status_lbl.configure(text="Checking for updates...", text_color="gray")
+            self.update_status_lbl.configure(text="Checking for updates...", text_color=theme.MUTED)
         except Exception:
             pass
 
@@ -8041,9 +8308,9 @@ class ArchiveGUI(ctk.CTk):
             self.install_update_btn.pack_forget()
             if manual:
                 self.update_status_lbl.configure(
-                    text=f"You are on the latest version ({APP_VERSION}).", text_color="green")
+                    text=f"You are on the latest version ({APP_VERSION}).", text_color=theme.SUCCESS)
             else:
-                self.update_status_lbl.configure(text="", text_color="gray")
+                self.update_status_lbl.configure(text="", text_color=theme.MUTED)
             return
 
         notes = str(manifest.get("notes", "")).strip()
@@ -8054,7 +8321,7 @@ class ArchiveGUI(ctk.CTk):
         if not IS_FROZEN:
             text += ("\nRunning from the .py files - press Download & Install to update them."
                      if source_ok else f"\nRunning from the .py files - {source_why}")
-        self.update_status_lbl.configure(text=text, text_color="green")
+        self.update_status_lbl.configure(text=text, text_color=theme.SUCCESS)
         self.update_banner_btn.grid()
         if IS_FROZEN:
             self.install_update_btn.pack(side="left", padx=(10, 0))
@@ -8090,7 +8357,7 @@ class ArchiveGUI(ctk.CTk):
         if not auto and self._app_busy():
             self.update_status_lbl.configure(
                 text="A download or bulk job is running - let it finish (or cancel it) before updating.",
-                text_color="#d97070")
+                text_color=theme.ERROR)
             return
 
         self._update_installing = True
@@ -8098,7 +8365,7 @@ class ArchiveGUI(ctk.CTk):
         version = manifest.get("version", "")
         self.install_update_btn.configure(state="disabled")
         self.check_update_btn.configure(state="disabled")
-        self.update_status_lbl.configure(text="Downloading update...", text_color="gray")
+        self.update_status_lbl.configure(text="Downloading update...", text_color=theme.MUTED)
         self._set_update_banner(f"Updating to {version}...")
         log_event(f"Installing update {version} ({'automatic' if auto else 'requested'}).")
 
@@ -8107,7 +8374,7 @@ class ArchiveGUI(ctk.CTk):
 
         def show(text, banner=None):
             post_ui_latest(slot, lambda t=text: self.update_status_lbl.configure(
-                text=t, text_color="gray"))
+                text=t, text_color=theme.MUTED))
             if banner:
                 post_ui_latest(banner_slot, lambda b=banner: self._set_update_banner(b))
 
@@ -8143,7 +8410,7 @@ class ArchiveGUI(ctk.CTk):
             self._update_installing = False
             self.install_update_btn.configure(state="normal")
             self.check_update_btn.configure(state="normal")
-            self.update_status_lbl.configure(text=error, text_color="#d97070")
+            self.update_status_lbl.configure(text=error, text_color=theme.ERROR)
             self._set_update_banner("Update Available!")
             return
 
@@ -8157,7 +8424,7 @@ class ArchiveGUI(ctk.CTk):
             # so nothing in progress is cut off.
             self.update_status_lbl.configure(
                 text="Update installed. The app will restart into the new version when "
-                     "your downloads finish.", text_color="green")
+                     "your downloads finish.", text_color=theme.SUCCESS)
             self._set_update_banner("Update ready - restart now", command=self._restart_into_update)
             self.after(3000, self._restart_when_idle)
             return
@@ -8173,22 +8440,22 @@ class ArchiveGUI(ctk.CTk):
         if self._app_busy():
             self.update_status_lbl.configure(
                 text="Update installed. A download or bulk job is still running - the app will "
-                     "restart when it finishes, or cancel it to restart now.", text_color="#d97070")
+                     "restart when it finishes, or cancel it to restart now.", text_color=theme.ERROR)
             self.open_update_settings()
             return
         self.update_banner_btn.grid_remove()
         if relaunch_app() if IS_FROZEN else relaunch_from_source():
             self.update_status_lbl.configure(text="Update installed - restarting...",
-                                             text_color="green")
+                                             text_color=theme.SUCCESS)
             self.after(400, self.destroy)
         else:
             self.update_status_lbl.configure(
                 text="Update installed. Close the app and open it again to run the new version.",
-                text_color="green")
+                text_color=theme.SUCCESS)
 
     def refresh_index_action(self):
         self.refresh_index_btn.configure(state="disabled")
-        self.refresh_status_lbl.configure(text="Refreshing from archive.org...", text_color="gray")
+        self.refresh_status_lbl.configure(text="Refreshing from archive.org...", text_color=theme.MUTED)
 
         def work():
             try:
@@ -8206,7 +8473,7 @@ class ArchiveGUI(ctk.CTk):
     def _on_manual_index_refreshed(self, new_index: Index | None, error: str | None):
         self.refresh_index_btn.configure(state="normal")
         if new_index is None:
-            self.refresh_status_lbl.configure(text=f"Refresh failed: {error}", text_color="#d97070")
+            self.refresh_status_lbl.configure(text=f"Refresh failed: {error}", text_color=theme.ERROR)
             return
 
         self.index = new_index
@@ -8216,7 +8483,7 @@ class ArchiveGUI(ctk.CTk):
                 self.downloader = Downloader(self.index)
             except Exception:
                 pass
-        self.refresh_status_lbl.configure(text=f"Library refreshed - {len(new_index.entries)} files.", text_color="green")
+        self.refresh_status_lbl.configure(text=f"Library refreshed - {len(new_index.entries)} files.", text_color=theme.SUCCESS)
 
     def save_creds_action(self):
         try:
@@ -8226,7 +8493,121 @@ class ArchiveGUI(ctk.CTk):
         self._refresh_archive_credentials()
 
 
+# What the last look on disk found for each downloaded file (see check_iso_and_files).
+_ROW_SCAN_CACHE: dict = {}
+_ROW_SCAN_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="row-scan")
+_ROW_SCANS = {"pending": 0}
+
+
+def _row_scans_started() -> None:
+    _ROW_SCANS["pending"] += 1
+
+
+def _row_scans_finished() -> None:
+    _ROW_SCANS["pending"] = max(0, _ROW_SCANS["pending"] - 1)
+
+
+def scan_download_files(raw_filename: str, entry) -> dict:
+    """What is on disk for one row of the Downloads tab. Runs on a worker thread:
+    no widgets in here."""
+    base_stem = Path(raw_filename).stem
+    game_extract_dir = EXTRACT_DIR / base_stem
+    archive_path = DOWNLOAD_DIR / raw_filename
+    if not archive_path.exists():
+        possible_archives = list(DOWNLOAD_DIR.glob(f"{base_stem}.*"))
+        if possible_archives:
+            archive_path = possible_archives[0]
+            raw_filename = archive_path.name
+
+    iso_found = god_found = False
+    content_names: list[str] = []
+    is_content_entry = entry_is_content(entry)
+    has_extracted = False
+    if game_extract_dir.exists():
+        has_extracted = any(game_extract_dir.iterdir())
+        iso_found = _has_iso(game_extract_dir)
+        god_output_dir = game_extract_dir / "GOD_Output"
+        if god_output_dir.exists() and any(god_output_dir.iterdir()):
+            god_found = True
+        looks_extracted_xiso = any(
+            (game_extract_dir / marker).exists() for marker in ("default.xex", "default.xbe"))
+        if not iso_found and not god_found and (is_content_entry or not looks_extracted_xiso):
+            try:
+                _root, content_dirs = find_content_upload_roots(
+                    game_extract_dir, max_depth=content_scan_depth(is_content_entry))
+                content_names = [p.name for p in content_dirs]
+            except Exception:
+                content_names = []
+
+    has_archive = archive_path.exists()
+    is_zip_file = False
+    try:
+        if has_archive:
+            is_zip_file = (archive_path.suffix.lower() == ".zip"
+                           or archive_path.suffix.lower() in RAR_7Z_SUFFIXES
+                           or zipfile.is_zipfile(archive_path))
+    except Exception:
+        pass
+    return {"raw_filename": raw_filename, "iso_found": iso_found, "god_found": god_found,
+            "content_names": content_names, "is_content_entry": is_content_entry,
+            "has_archive": has_archive, "has_extracted": has_extracted, "is_zip_file": is_zip_file}
+
+
 class DownloadItemFrame(ctk.CTkFrame):
+    # The row's buttons, made the first time the row needs each one. A row only ever
+    # shows a few of them, and each CustomTkinter button takes a few milliseconds to
+    # build, which made a page of rows slow to appear.
+    _BUTTONS = {
+        "cancel_btn": dict(text="Cancel", width=70, fg_color="#b53737", hover_color="#8c2929",
+                           command="cancel_download"),
+        "del_archive_btn": dict(text="Delete Archive", width=90, fg_color="#b53737",
+                                hover_color="#8c2929", command="delete_archive_file"),
+        "del_extracted_btn": dict(text="Delete Extracted", width=90, fg_color="#b53737",
+                                  hover_color="#8c2929", command="delete_extracted_files"),
+        "extract_zip_btn": dict(text="Extract Zip", width=90, command="action_extract_zip", accent=True),
+        "convert_god_btn": dict(text="Convert to GOD", width=100, fg_color="#2b8a3e",
+                                hover_color="#236c31", command="action_convert_god"),
+        "extract_xiso_btn": dict(text="Extract XISO", width=90, fg_color="#2b8a3e",
+                                 hover_color="#236c31", command="action_extract_xiso"),
+        "ftp_upload_btn": dict(text="Upload via FTP", width=100, fg_color="#7a4bbd",
+                               hover_color="#623a99", command="action_upload_ftp", locked=True),
+        "hdd_upload_btn": dict(text="Upload to HDD", width=100, fg_color="#0f766e",
+                               hover_color="#0c5d56", command="action_upload_hdd", locked=True),
+    }
+
+    def __getattr__(self, name):
+        spec = DownloadItemFrame._BUTTONS.get(name)
+        if spec is None or "btn_frame" not in self.__dict__:
+            raise AttributeError(name)
+        options = dict(spec)
+        command = getattr(self, options.pop("command"))
+        locked = options.pop("locked", False)
+        accent_button = options.pop("accent", False)
+        if accent_button:
+            options.update(fg_color=accent_fg(), hover_color=accent_hover())
+        tone = theme.ACCENT if accent_button else options.get("fg_color")
+        if tone == "transparent":
+            tone = "#7A808A"           # outlined buttons become a quiet grey tint
+        button = ctk.CTkButton(self.btn_frame, height=24, command=command, **options)
+        theme.tonal(button, tone, current_accent())
+        if locked:
+            button._accent_locked = True
+        self.__dict__[name] = button
+        return button
+
+    def _made_buttons(self) -> list:
+        return [self.__dict__[name] for name in self._BUTTONS if name in self.__dict__]
+
+    def _show_buttons(self, wanted: list) -> None:
+        """Show exactly `wanted` (right to left), leaving the row alone if it already does."""
+        if wanted == self._shown_buttons:
+            return
+        for button in self._shown_buttons:
+            button.pack_forget()
+        for button in wanted:
+            button.pack(side="right", padx=2)
+        self._shown_buttons = list(wanted)
+
     def __init__(self, master, filename: str, entry: Files | None = None, cancel_callback: threading.Event | None = None, **kwargs):
         super().__init__(master, **kwargs)
         self.grid_columnconfigure(0, weight=1)
@@ -8254,32 +8635,46 @@ class DownloadItemFrame(ctk.CTkFrame):
         self.info_frame.grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 5))
         self.info_frame.grid_columnconfigure(0, weight=1)
 
-        self.iso_status_lbl = ctk.CTkLabel(self.info_frame, text="", text_color="gray", font=ctk.CTkFont(size=11))
+        self.iso_status_lbl = ctk.CTkLabel(self.info_frame, text="", text_color=theme.MUTED, font=ctk.CTkFont(size=11))
         self.iso_status_lbl.grid(row=0, column=0, sticky="w")
 
         self.btn_frame = ctk.CTkFrame(self.info_frame, fg_color="transparent")
         self.btn_frame.grid(row=0, column=1, sticky="e")
 
-        self.cancel_btn = ctk.CTkButton(self.btn_frame, text="Cancel", width=70, height=24, fg_color="#b53737", hover_color="#8c2929", command=self.cancel_download)
-        self.del_archive_btn = ctk.CTkButton(self.btn_frame, text="Delete Archive", width=90, height=24, fg_color="#b53737", hover_color="#8c2929", command=self.delete_archive_file)
-        self.del_extracted_btn = ctk.CTkButton(self.btn_frame, text="Delete Extracted", width=90, height=24, fg_color="#b53737", hover_color="#8c2929", command=self.delete_extracted_files)
-        
-        self.extract_zip_btn = ctk.CTkButton(self.btn_frame, text="Extract Zip", width=90, height=24, fg_color=accent_fg(), hover_color=accent_hover(), command=self.action_extract_zip)
-        self.convert_god_btn = ctk.CTkButton(self.btn_frame, text="Convert to GOD", width=100, height=24, fg_color="#2b8a3e", hover_color="#236c31", command=self.action_convert_god)
-        self.extract_xiso_btn = ctk.CTkButton(self.btn_frame, text="Extract XISO", width=90, height=24, fg_color="#2b8a3e", hover_color="#236c31", command=self.action_extract_xiso)
-        self.ftp_upload_btn = ctk.CTkButton(self.btn_frame, text="Upload via FTP", width=100, height=24,
-                                            fg_color="#7a4bbd", hover_color="#623a99",
-                                            command=self.action_upload_ftp)
-        self.ftp_upload_btn._accent_locked = True
-        self.hdd_upload_btn = ctk.CTkButton(self.btn_frame, text="Upload to HDD", width=100, height=24,
-                                            fg_color="#0f766e", hover_color="#0c5d56",
-                                            command=self.action_upload_hdd)
-        self.hdd_upload_btn._accent_locked = True
         self.is_uploading = False
         self.is_working = False
+        self._scan_token = 0
+        self._shown_buttons: list = []
+        # True while the row only lists a file (made or re-used by refresh_downloaded_items).
+        # Anything that reports on the row (a download, extract, upload) clears it,
+        # so a row with updates possibly still on their way is never handed to another file.
+        self._listing_row = False
 
         if self.cancel_event:
-            self.cancel_btn.pack(side="right", padx=2)
+            self._show_buttons([self.cancel_btn])
+
+    def _set_status_line(self, text: str, color) -> None:
+        label = self.iso_status_lbl
+        if label.cget("text") != text or label.cget("text_color") != color:
+            label.configure(text=text, text_color=color)
+
+    def hide_cancel(self) -> None:
+        cancel = self.__dict__.get("cancel_btn")
+        if cancel is not None and cancel in self._shown_buttons:
+            self._show_buttons([b for b in self._shown_buttons if b is not cancel])
+
+    def rebind(self, filename: str, entry: Files | None = None) -> None:
+        """Make this (idle) row show another downloaded file. Turning to another page
+        re-uses the rows already built instead of destroying and rebuilding them."""
+        self._scan_token += 1          # a scan still running for the old file is ignored
+        self.filename = filename
+        self.raw_filename = filename.replace(" (Extracted Only)", "")
+        self.entry = entry
+        self.cancel_event = None
+        self.is_active = self.is_uploading = self.is_working = False
+        self.name_lbl.configure(text=display_name(filename))
+        self.iso_status_lbl.configure(text="", text_color=theme.MUTED)
+        self._show_buttons([])
 
     def _alive(self) -> bool:
         try:
@@ -8303,31 +8698,38 @@ class DownloadItemFrame(ctk.CTkFrame):
     def update_progress(self, percent: int, text: str):
         if not self._alive():
             return
-        self.progress_bar.set(percent / 100.0)
-        self.status_lbl.configure(text=text)
+        # Redrawing a CustomTkinter widget costs a few ms, so skip it when nothing changed
+        # (a page of finished files all say 100% / "Downloaded").
+        value = percent / 100.0
+        if abs(self.progress_bar.get() - value) > 1e-9:
+            self.progress_bar.set(value)
+        if self.status_lbl.cget("text") != text:
+            self.status_lbl.configure(text=text)
 
     def update_upload_progress(self, percent: int, headline: str, detail: str = ""):
+        self._listing_row = False
         if not self._alive():
             return
         try:
             self.progress_bar.set(max(0.0, min(1.0, percent / 100.0)))
             self.status_lbl.configure(text=headline)
             if detail:
-                self.iso_status_lbl.configure(text=detail, text_color="gray")
+                self.iso_status_lbl.configure(text=detail, text_color=theme.MUTED)
         except Exception:
             pass
 
     def update_status(self, text: str):
+        self._listing_row = False
         if not self._alive():
             return
         self.status_lbl.configure(text=text)
         if "Completed" in text or "Error" in text or "Cancelled" in text or "Complete!" in text:
             self.is_active = False
-            if self.cancel_event and self.cancel_btn.winfo_exists():
-                self.cancel_btn.pack_forget()
+            self.hide_cancel()
             self.check_iso_and_files()
 
     def cancel_download(self):
+        self._listing_row = False
         app = None
         try:
             app = self.winfo_toplevel()
@@ -8344,43 +8746,56 @@ class DownloadItemFrame(ctk.CTkFrame):
                 pass
 
     def check_iso_and_files(self):
+        """Bring the status line and buttons up to date with what is on disk.
+
+        Looking through an extracted game (for ISOs and title ID folders) means
+        walking a lot of folders, so that is done on a worker thread and the row is
+        updated when it comes back. The last answer for each file is remembered and
+        shown straight away, so turning back to a page shows its buttons at once."""
         try:
             if not self.winfo_exists():
                 return
         except Exception:
             return
+        self._scan_token += 1
+        token = self._scan_token
+        raw, entry = self.raw_filename, self.entry
+        known = _ROW_SCAN_CACHE.get(raw)
+        if known is not None:
+            self._apply_scan(known, fresh=False)
 
-        base_stem = Path(self.raw_filename).stem
-        game_extract_dir = EXTRACT_DIR / base_stem
-        archive_path = DOWNLOAD_DIR / self.raw_filename
-        
-        if not archive_path.exists():
-            possible_archives = list(DOWNLOAD_DIR.glob(f"{base_stem}.*"))
-            if possible_archives:
-                archive_path = possible_archives[0]
-                self.raw_filename = archive_path.name
-                self.name_lbl.configure(text=display_name(self.raw_filename))
+        def work():
+            try:
+                result = scan_download_files(raw, entry)
+            except Exception as exc:
+                print(f"Checking files for {raw} failed: {exc}")
+                result = None
+            post_ui(lambda: self._scan_done(token, raw, result))
 
-        iso_found = False
-        god_found = False
-        content_names: list[str] = []
-        is_content_entry = entry_is_content(self.entry)
+        _row_scans_started()
+        try:
+            _ROW_SCAN_POOL.submit(work)
+        except RuntimeError:
+            _row_scans_finished()
 
-        if game_extract_dir.exists():
-            iso_found = _has_iso(game_extract_dir)
-            god_output_dir = game_extract_dir / "GOD_Output"
-            if god_output_dir.exists() and any(god_output_dir.iterdir()):
-                god_found = True
+    def _scan_done(self, token: int, raw: str, result) -> None:
+        _row_scans_finished()
+        if result is None:
+            return
+        _ROW_SCAN_CACHE[raw] = result
+        _ROW_SCAN_CACHE[result["raw_filename"]] = result
+        if token != self._scan_token or not self._alive():
+            return                      # the row has moved on (another file, or a newer check)
+        self._apply_scan(result, fresh=True)
 
-            looks_extracted_xiso = any(
-                (game_extract_dir / marker).exists() for marker in ("default.xex", "default.xbe"))
-            if not iso_found and not god_found and (is_content_entry or not looks_extracted_xiso):
-                try:
-                    _root, content_dirs = find_content_upload_roots(
-                        game_extract_dir, max_depth=content_scan_depth(is_content_entry))
-                    content_names = [p.name for p in content_dirs]
-                except Exception:
-                    content_names = []
+    def _apply_scan(self, scan: dict, fresh: bool) -> None:
+        if scan["raw_filename"] != self.raw_filename:
+            self.raw_filename = scan["raw_filename"]
+            self.name_lbl.configure(text=display_name(self.raw_filename))
+
+        iso_found, god_found = scan["iso_found"], scan["god_found"]
+        content_names = scan["content_names"]
+        has_archive, has_extracted = scan["has_archive"], scan["has_extracted"]
 
         status_texts = []
         if iso_found:
@@ -8397,64 +8812,55 @@ class DownloadItemFrame(ctk.CTkFrame):
         if row_catalog is None and self.entry is None:
             row_catalog = catalog_for_entry(catalog_entry_for_filename(self.raw_filename))
         if row_catalog is not None:
-            extracted_now = game_extract_dir.exists() and any(game_extract_dir.iterdir())
-            self.iso_status_lbl.configure(
-                text=(f"Xbox 360 {row_catalog.noun} - uploads go to {row_catalog.console_path[:-1]}"
-                      if extracted_now else f"Xbox 360 {row_catalog.noun} - not extracted yet"),
-                text_color="green" if extracted_now else "gray")
+            text = (f"Xbox 360 {row_catalog.noun} - uploads go to {row_catalog.console_path[:-1]}"
+                    if has_extracted else f"Xbox 360 {row_catalog.noun} - not extracted yet")
+            color = theme.SUCCESS if has_extracted else theme.MUTED
         elif status_texts:
-            self.iso_status_lbl.configure(text=" | ".join(status_texts), text_color="green")
-        elif is_content_entry:
-            self.iso_status_lbl.configure(
-                text="Title ID content (from this source) - not extracted yet", text_color="gray")
+            text, color = " | ".join(status_texts), theme.SUCCESS
+        elif scan["is_content_entry"]:
+            text, color = "Title ID content (from this source) - not extracted yet", theme.MUTED
         else:
-            self.iso_status_lbl.configure(text="No ISO/GOD detected yet", text_color="gray")
+            text, color = "No ISO/GOD detected yet", theme.MUTED
+        # Compared with what the label really shows (not a remembered copy): turning a
+        # page blanks it, and uploads write their progress into it.
+        self._set_status_line(text, color)
 
-        has_archive = archive_path.exists()
-        has_extracted = game_extract_dir.exists() and any(game_extract_dir.iterdir())
-        is_zip_file = False
-        try:
-            if has_archive:
-                is_zip_file = (zipfile.is_zipfile(archive_path)
-                               or archive_path.suffix.lower() == ".zip"
-                               or archive_path.suffix.lower() in RAR_7Z_SUFFIXES)
-        except Exception:
-            pass
-
-        for btn in [self.cancel_btn, self.del_archive_btn, self.del_extracted_btn, self.extract_zip_btn, self.convert_god_btn, self.extract_xiso_btn, self.ftp_upload_btn, self.hdd_upload_btn]:
-            btn.pack_forget()
-
+        # Packed right to left, in the same order as always.
+        wanted = []
         if has_extracted:
-            self.del_extracted_btn.pack(side="right", padx=2)
+            wanted.append(self.del_extracted_btn)
         if has_archive:
-            self.del_archive_btn.pack(side="right", padx=2)
+            wanted.append(self.del_archive_btn)
 
         if self.is_active and self.cancel_event:
-            self.cancel_btn.pack(side="right", padx=2)
+            wanted.append(self.cancel_btn)
         else:
-            if has_archive and not has_extracted and is_zip_file:
-                self.extract_zip_btn.pack(side="right", padx=2)
+            if has_archive and not has_extracted and scan["is_zip_file"]:
+                wanted.append(self.extract_zip_btn)
 
             allow_iso = True
             if self.entry and not self.entry.allow_iso_conversion:
                 allow_iso = False
 
             if iso_found and allow_iso:
-                self.convert_god_btn.pack(side="right", padx=2)
+                wanted.append(self.convert_god_btn)
                 if not is_multi_disc_play_name(self.raw_filename):
-                    self.extract_xiso_btn.pack(side="right", padx=2)
+                    wanted.append(self.extract_xiso_btn)
 
             if FTP_STATE.get("online") and has_extracted and not self.is_uploading:
-                self.ftp_upload_btn.pack(side="right", padx=2)
+                wanted.append(self.ftp_upload_btn)
             if HDD_STATE.get("online") and has_extracted and not self.is_uploading:
-                self.hdd_upload_btn.pack(side="right", padx=2)
+                wanted.append(self.hdd_upload_btn)
+        self._show_buttons(wanted)
 
-        if not has_archive and not has_extracted and not (self.is_active and self.cancel_event):
+        if (fresh and not has_archive and not has_extracted
+                and not (self.is_active and self.cancel_event)):
             for slot in ("dl-progress", "dl-status", "row-status", "upload-progress"):
                 drop_ui_slot((slot, id(self)))
             self.destroy()
 
     def action_extract_zip(self):
+        self._listing_row = False      # never handed to another file while this runs
         archive_path = DOWNLOAD_DIR / self.raw_filename
         if not archive_path.exists():
             possible = list(DOWNLOAD_DIR.glob(f"{Path(self.raw_filename).stem}.*"))
@@ -8483,6 +8889,7 @@ class DownloadItemFrame(ctk.CTkFrame):
         threading.Thread(target=run_extraction, daemon=True).start()
 
     def action_convert_god(self):
+        self._listing_row = False      # never handed to another file while this runs
         archive_path = DOWNLOAD_DIR / self.raw_filename
         if not archive_path.exists():
             possible = list(DOWNLOAD_DIR.glob(f"{Path(self.raw_filename).stem}.*"))
@@ -8509,6 +8916,7 @@ class DownloadItemFrame(ctk.CTkFrame):
         threading.Thread(target=run_conversion, daemon=True).start()
 
     def action_extract_xiso(self):
+        self._listing_row = False      # never handed to another file while this runs
         archive_path = DOWNLOAD_DIR / self.raw_filename
         if not archive_path.exists():
             possible = list(DOWNLOAD_DIR.glob(f"{Path(self.raw_filename).stem}.*"))
@@ -8535,9 +8943,11 @@ class DownloadItemFrame(ctk.CTkFrame):
         threading.Thread(target=run_extraction, daemon=True).start()
 
     def action_upload_ftp(self):
+        self._listing_row = False      # never handed to another file while this runs
         self._action_upload("ftp")
 
     def action_upload_hdd(self):
+        self._listing_row = False      # never handed to another file while this runs
         self._action_upload("hdd")
 
     def _action_upload(self, kind: str):
@@ -8591,7 +9001,7 @@ class DownloadItemFrame(ctk.CTkFrame):
                                               cfg.default_path if kind == "ftp" else "",
                                               row_catalog.content_dir)
             self.iso_status_lbl.configure(text=f"{row_catalog.noun.capitalize()} -> {dest}",
-                                          text_color="gray")
+                                          text_color=theme.MUTED)
         elif FORCE_TITLE_ID_TO_CONTENT and upload_kind in FORCED_CONTENT_KINDS:
             # GOD / title ID content always goes to Content/0000000000000000: no folder to pick.
             online = HDD_STATE if kind == "hdd" else FTP_STATE
@@ -8602,7 +9012,7 @@ class DownloadItemFrame(ctk.CTkFrame):
             dest = app._forced_upload_note(kind)
             self.iso_status_lbl.configure(
                 text=f"{UPLOAD_KIND_LABELS.get(upload_kind, upload_kind)} -> {dest}",
-                text_color="gray")
+                text_color=theme.MUTED)
         else:
             try:
                 what = UPLOAD_KIND_LABELS.get(upload_kind, "files")
@@ -8651,7 +9061,7 @@ class DownloadItemFrame(ctk.CTkFrame):
                 else:
                     self.update_status("Upload failed")
                     try:
-                        self.iso_status_lbl.configure(text=message, text_color="#d97070")
+                        self.iso_status_lbl.configure(text=message, text_color=theme.ERROR)
                         online = HDD_STATE if kind == "hdd" else FTP_STATE
                         if online.get("online"):
                             button.pack(side="right", padx=2)
