@@ -2907,8 +2907,34 @@ def clean_incomplete_downloads() -> int:
     return removed
 
 
+class _Piece:
+    """A byte range of a parallel download and the connection downloading it.
+    start..end inclusive; pos is the next byte still to arrive. Changed only under the
+    download's scheduling lock."""
+    __slots__ = ("start", "pos", "end", "owner", "failures", "began", "began_pos",
+                 "last_progress", "host")
+
+    def __init__(self, start: int, end: int, owner: int, failures: int = 0):
+        self.start = self.pos = self.began_pos = start
+        self.end = end
+        self.owner = owner
+        self.failures = failures
+        self.began = self.last_progress = time.monotonic()
+        self.host = ""
+
+
 class Downloader:
     chunk_size = 4 * 1024 * 1024
+
+    # End of a download (see _fetch_parallel): connections left without work help out.
+    tail_min_piece = 1024 * 1024        # never split a piece into halves smaller than this
+    tail_stall_seconds = 6.0            # a piece with no data for this long is taken over
+    tail_hedge_after = 2.5              # a small piece this old ...
+    tail_hedge_eta = 4.0                # ... still needing this long is fetched again elsewhere
+    # A streamed piece that receives nothing for this long is dropped and asked for again
+    # (curl's "Operation too slow ... in the last N seconds"). It was 60: every stuck
+    # connection then sat idle for a full minute.
+    range_stall_timeout = 30
 
     max_segments = DEFAULT_MAX_SEGMENTS
     min_bytes_per_segment = DEFAULT_MIN_SEGMENT_MB * 1024 * 1024
@@ -3164,6 +3190,16 @@ class Downloader:
         per_node: dict = {}
         lock = threading.Lock()
 
+        # The end of a download. Each connection is slow on its own (archive.org caps
+        # every connection), so speed comes from many working at once. When the queue
+        # runs dry, a connection with nothing left to do no longer just stops: it takes
+        # half of the biggest piece still downloading, takes over a piece that has
+        # stalled, or fetches the rest of a very slow one from another node. Every byte
+        # is still downloaded once: a piece's owner stops where its piece now ends.
+        pieces: list = []                 # pieces being downloaded (see _Piece)
+        sched = threading.Lock()
+        tail = {"splits": 0, "takeovers": 0}
+
         def report(n_bytes, host=None):
             payload = None
             with lock:
@@ -3187,93 +3223,233 @@ class Downloader:
             if payload is not None:
                 progress_callback(*payload)
 
+        def assign(worker_id: int, start: int, end: int, failures: int = 0) -> "_Piece":
+            # (called with sched held)
+            piece = _Piece(start, end, worker_id, failures)
+            pieces.append(piece)
+            return piece
+
+        def help_with(worker_id: int):
+            """Under sched: a piece of someone else's for this idle connection, or None."""
+            now = time.monotonic()
+            stalled = split = slow = None
+            for piece in pieces:
+                left = piece.end - piece.pos + 1
+                if left <= 0:
+                    continue
+                idle = now - piece.last_progress
+                if idle >= self.tail_stall_seconds:
+                    if stalled is None or idle > now - stalled.last_progress:
+                        stalled = piece
+                elif left >= 2 * self.tail_min_piece:
+                    if split is None or left > split.end - split.pos + 1:
+                        split = piece
+                elif now - piece.began >= self.tail_hedge_after:
+                    rate = (piece.pos - piece.began_pos) / max(now - piece.began, 1e-3)
+                    eta = left / rate if rate > 0 else float("inf")
+                    if eta >= self.tail_hedge_eta and (slow is None or eta > slow[1]):
+                        slow = (piece, eta)
+            victim = stalled or (slow[0] if slow and not split else None)
+            if victim is not None:
+                # Take over the rest: the old owner stops at its next chunk.
+                start, end = victim.pos, victim.end
+                victim.end = victim.pos - 1
+                victim.owner = None
+                tail["takeovers"] += 1
+                return assign(worker_id, start, end, victim.failures), victim.host
+            if split is not None:
+                left = split.end - split.pos + 1
+                mid = split.pos + left // 2
+                start, end = mid, split.end
+                split.end = mid - 1
+                tail["splits"] += 1
+                return assign(worker_id, start, end), None
+            return None
+
+        def next_piece(worker_id: int):
+            """(piece, host to avoid) for this connection, or (None, None) once all is done."""
+            while True:
+                if cancel_event and cancel_event.is_set():
+                    raise DownloadError("Download cancelled.")
+                if abort.is_set():
+                    return None, None
+                with sched:
+                    try:
+                        start, end = work.get_nowait()
+                        return assign(worker_id, start, end), None
+                    except queue.Empty:
+                        pass
+                    pieces[:] = [p for p in pieces if p.end - p.pos + 1 > 0]   # drop finished ones
+                    if not pieces:
+                        return None, None
+                    found = help_with(worker_id)
+                    if found is not None:
+                        return found
+                # Nothing to take yet, but pieces are still downloading: one of them may
+                # stall or turn out slow, so look again shortly.
+                if _wait_or_cancel(0.25, cancel_event, abort):
+                    if cancel_event and cancel_event.is_set():
+                        raise DownloadError("Download cancelled.")
+                    return None, None
+
+        # One handle for every connection, closed by this function rather than by them:
+        # a connection left hanging at the end must not keep the file open (Windows
+        # would then refuse to rename or delete it).
+        out = open(destination, "r+b", buffering=0)
+        write_lock = threading.Lock()
+        errors: list = []
+
+        def write_at(at: int, data) -> None:
+            with write_lock:
+                out.seek(at)
+                out.write(data)
+
         def worker(worker_id: int):
             try:
                 run_worker(worker_id)
-            except BaseException:
+            except BaseException as exc:
+                errors.append(exc)
                 abort.set()
-                raise
 
         def run_worker(worker_id: int):
             url_idx = worker_id
-            handle = open(destination, "r+b", buffering=0)
-            try:
-                while True:
-                    if cancel_event and cancel_event.is_set():
-                        raise DownloadError("Download cancelled.")
-                    if abort.is_set():
-                        return
-                    try:
-                        start, end = work.get_nowait()
-                    except queue.Empty:
-                        return
+            while True:
+                piece, avoid = next_piece(worker_id)
+                if piece is None:
+                    return
+                if avoid and len(urls) > 1:
+                    # A piece taken from a slow or stalled connection: use another node.
+                    for step in range(len(urls)):
+                        if urlparse(urls[(url_idx + step) % len(urls)]).netloc != avoid:
+                            url_idx += step
+                            break
+                url_idx = fetch_piece(worker_id, piece, url_idx)
 
-                    offset = start
-                    attempt = 0
-                    last_err = None
-                    while offset <= end:
-                        if abort.is_set():
-                            return
-                        if attempt >= self.max_retries:
-                            raise DownloadError(
-                                f"range {start}-{end} failed after {attempt} attempts: {last_err}"
-                            )
-                        url = urls[url_idx % len(urls)]
-                        host = urlparse(url).netloc
-                        session = self._create_session(host)
-                        ok = False
-                        try:
-                            resp = self._authed_get(
-                                session, url,
-                                headers={"Range": f"bytes={offset}-{end}"},
-                                stream=True, timeout=60,
-                            )
-                            if resp.status_code != 206:
-                                code = resp.status_code
-                                resp.close()
-                                raise _TransientDownloadError(f"HTTP {code} (expected 206)")
-
-                            for chunk in resp.iter_content(chunk_size=self.chunk_size):
-                                if cancel_event and cancel_event.is_set():
-                                    resp.close()
-                                    raise DownloadError("Download cancelled.")
-                                if abort.is_set():
-                                    resp.close()
-                                    return
-                                if not chunk:
-                                    continue
-                                handle.seek(offset)
-                                handle.write(chunk)
-                                offset += len(chunk)
-                                report(len(chunk), host)
-                            resp.close()
-                            ok = True
-                        except DownloadError:
-                            raise
-                        except Exception as exc:
-                            last_err = exc
-                            attempt += 1
-                            url_idx += 1
-                            sleep_for = min(self.retry_backoff_base * (2 ** (attempt - 1)), 30.0)
-                            log_event(f"  chunk {start}: retry {attempt}/{self.max_retries} "
-                                      f"from byte {offset} in {sleep_for:.1f}s - {exc}")
-                            if _wait_or_cancel(sleep_for, cancel_event, abort):
-                                if cancel_event and cancel_event.is_set():
-                                    raise DownloadError("Download cancelled.")
-                                return
-                        finally:
-                            self._release_session(session, healthy=ok)
-            finally:
+        def fetch_piece(worker_id: int, piece, url_idx: int) -> int:
+            last_err = None
+            while True:
+                with sched:
+                    if piece.owner != worker_id or piece.pos > piece.end:
+                        return url_idx          # finished, or handed to another connection
+                    offset, end = piece.pos, piece.end
+                    if piece.failures >= self.max_retries:
+                        raise DownloadError(
+                            f"range {offset}-{end} failed after {piece.failures} attempts: {last_err}")
+                url = urls[url_idx % len(urls)]
+                host = urlparse(url).netloc
+                piece.host = host
+                session = self._create_session(host)
+                ok = False
+                stopped_early = False
+                got = 0
                 try:
-                    handle.close()
-                except Exception:
-                    pass
+                    resp = self._authed_get(
+                        session, url,
+                        headers={"Range": f"bytes={offset}-{end}"},
+                        stream=True, timeout=self.range_stall_timeout,
+                    )
+                    if resp.status_code != 206:
+                        code = resp.status_code
+                        resp.close()
+                        raise _TransientDownloadError(f"HTTP {code} (expected 206)")
+
+                    for chunk in resp.iter_content(chunk_size=self.chunk_size):
+                        if cancel_event and cancel_event.is_set():
+                            resp.close()
+                            raise DownloadError("Download cancelled.")
+                        if abort.is_set():
+                            resp.close()
+                            return url_idx
+                        if not chunk:
+                            continue
+                        with sched:
+                            if piece.owner != worker_id:
+                                take = 0
+                            else:
+                                take = min(len(chunk), piece.end - piece.pos + 1)
+                            at = piece.pos
+                            if take > 0:
+                                piece.pos += take
+                                piece.last_progress = time.monotonic()
+                            done = piece.pos > piece.end
+                        if take > 0:
+                            write_at(at, chunk if take == len(chunk) else chunk[:take])
+                            report(take, host)
+                            got += take
+                        if take < len(chunk) or done:
+                            # Stop reading. If the piece now ends before this request does
+                            # (it was split or taken over), the server still has bytes on
+                            # the way, so this connection is not reused.
+                            with sched:
+                                shrunk = piece.end < end
+                            stopped_early = take < len(chunk) or shrunk
+                            break
+                    resp.close()
+                    if not stopped_early and got == 0:
+                        with sched:
+                            unfinished = piece.owner == worker_id and piece.pos <= piece.end
+                        if unfinished:
+                            raise _TransientDownloadError("connection closed without sending any data")
+                    ok = not stopped_early
+                except DownloadError:
+                    raise
+                except Exception as exc:
+                    last_err = exc
+                    url_idx += 1
+                    with sched:
+                        piece.failures += 1
+                        attempt = piece.failures
+                        mine = piece.owner == worker_id
+                    if not mine:
+                        return url_idx
+                    sleep_for = min(self.retry_backoff_base * (2 ** (attempt - 1)), 30.0)
+                    log_event(f"  chunk {piece.start}: retry {attempt}/{self.max_retries} "
+                              f"from byte {piece.pos} in {sleep_for:.1f}s - {exc}")
+                    if _wait_or_cancel(sleep_for, cancel_event, abort):
+                        if cancel_event and cancel_event.is_set():
+                            raise DownloadError("Download cancelled.")
+                        return url_idx
+                finally:
+                    self._release_session(session, healthy=ok)
+
+        def all_in() -> bool:
+            if not work.empty() or state["received"] < total:
+                return False
+            with sched:
+                return not any(p.end - p.pos + 1 > 0 for p in pieces)
 
         try:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = [pool.submit(worker, i) for i in range(workers)]
-                for future in as_completed(futures):
-                    future.result()
+            # Background threads, so a connection stuck in a read can neither hold up
+            # the end of the download nor stop the app from closing.
+            threads = [threading.Thread(target=worker, args=(i,), daemon=True, name=f"download-{i}")
+                       for i in range(workers)]
+            for thread in threads:
+                thread.start()
+            try:
+                while True:
+                    if errors:
+                        break
+                    if all_in():
+                        break           # done: anything still hanging is left to time out
+                    if not any(thread.is_alive() for thread in threads):
+                        break
+                    time.sleep(0.05)
+            finally:
+                abort.set()             # whatever is still running stops at its next step
+                with write_lock:
+                    try:
+                        out.close()
+                    except Exception:
+                        pass
+            if errors:
+                cancelled = next((e for e in errors if isinstance(e, DownloadError)
+                                  and "cancel" in str(e).lower()), None)
+                raise cancelled or errors[0]
+            # Every byte must have arrived: never keep a file with a hole in it.
+            if not all_in() or state["received"] != total:
+                raise DownloadError(
+                    f"download incomplete ({format_size(state['received'])} of {format_size(total)}) "
+                    "- try again.")
         except DownloadError:
             if destination.exists():
                 try:
@@ -3282,6 +3458,9 @@ class Downloader:
                     pass
             raise
 
+        if tail["splits"] or tail["takeovers"]:
+            log_event(f"  end of download: {tail['splits']} piece(s) split between connections, "
+                      f"{tail['takeovers']} slow or stalled piece(s) taken over")
         elapsed = max(time.time() - started, 1e-3)
         speed = (state["received"] / (1024 ** 2)) / elapsed
         log_event(f"  DONE: {format_size(state['received'])} in {elapsed:.0f}s "

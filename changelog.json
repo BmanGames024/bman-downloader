@@ -1,17 +1,18 @@
 {
+  "2.01": [
+    "Fixed downloads slowing down to basically 0 at like 97% to 99%",
+  ],
   "2.0": [
     "App is in the final stage, and basically 100% done",
     "Fixed couple simple UI bugs and fixed when swapping tabs it would take a sec to buffer",
     "Thank you all for your support and enjoy the app"
   ],
-{
   "1.95": [
     "Fixed app not unlocking when archive org is having issues",
     "Made Archive.org s3 keys auto retry when Archive.org is having issues",
     "Remade ui for app",
     "Fixed downloads pages lagging/freezing when swapping pages"
   ],
-{
   "1.94": [
     "Sorry for the spam of update, fixing a bunch of things from community feedback from a new community using the app",
     "Removed the 'download the next game while the current one extracts' setting - games now download one at a time, start to finish.",
