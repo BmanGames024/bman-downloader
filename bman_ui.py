@@ -2706,6 +2706,20 @@ class CatalogTab:
         self._show_page()
 
     # -- loading -----------------------------------------------------------
+    def load_if_cached(self) -> None:
+        """Fill the list ahead of time, but only from a fresh copy on disk (no download)."""
+        if self.loaded or self.loading:
+            return
+        try:
+            from bman_core import _catalog_cache_path
+            from bman_settings import CATALOG_CACHE_TTL_SECONDS
+            path = _catalog_cache_path(self.catalog)
+            if time.time() - path.stat().st_mtime > CATALOG_CACHE_TTL_SECONDS:
+                return
+        except Exception:
+            return
+        self.load(force=False)
+
     def open(self):
         if not self.loaded and not self.loading:
             self.load(force=False)
@@ -3288,6 +3302,11 @@ class ArchiveGUI(ctk.CTk):
 
     def __init__(self, index: Index):
         super().__init__()
+        # Kept hidden while it is being built, and shown once the first page is drawn,
+        # so the window appears finished instead of filling in piece by piece.
+        self.withdraw()
+        self._reveal_pending = True
+        self.after(4000, self._reveal_window)     # never stay hidden, whatever happens
         self.title("Bman Downloader")
         self.geometry("1050x700")
         self.protocol("WM_DELETE_WINDOW", self.on_close_request)
@@ -3502,6 +3521,7 @@ class ArchiveGUI(ctk.CTk):
         self.after(2200, self._check_archive_support_at_startup)
 
         self.after(250, self._enforce_api_keys)
+        self.after(1500, self._warm_pages)
         self.after(3000, self._prepare_lists)
         self.after(800, cover_warm_up)       # first cover shows sooner
         self._index_refreshing = False
@@ -3869,34 +3889,62 @@ class ArchiveGUI(ctk.CTk):
         if getattr(self, "_sidebar", None) is not None:
             self._sidebar.select(name, current_accent())
 
-        catalog_views = [tab.view for tab in self.catalog_tabs.values()]
-        for frame in (self.library_view, *catalog_views, self.downloads_view, self.collections_view,
-                      self.community_view, self.logs_view, self.settings_view):
-            frame.grid_forget()
-
         if name == "downloads":
             self.bulk_frame.grid()
         else:
             self.bulk_frame.grid_remove()
 
-        if name == "library":
-            self.library_view.grid(row=0, column=0, sticky="nsew")
-        elif name in self.catalog_tabs:
-            self.catalog_tabs[name].view.grid(row=0, column=0, sticky="nsew")
-            self.catalog_tabs[name].open()
-        elif name == "downloads":
-            self.downloads_view.grid(row=0, column=0, sticky="nsew")
-            self.refresh_downloaded_items()
-        elif name == "collections":
-            self.collections_view.grid(row=0, column=0, sticky="nsew")
-            self.refresh_collections_view()
-        elif name == "community":
-            self.community_view.grid(row=0, column=0, sticky="nsew")
-            self.open_community_tab()
-        elif name == "logs":
-            self.logs_view.grid(row=0, column=0, sticky="nsew")
-        elif name == "settings":
-            self.settings_view.grid(row=0, column=0, sticky="nsew")
+        # The page is filled in and drawn underneath the current one, then swapped in
+        # whole (see theme.PageStack), so you never watch it being put together.
+        self._page_stack().show(name, self._page_prepare(name, opening=True),
+                                on_shown=self._reveal_window if self._reveal_pending else None)
+
+    def _reveal_window(self) -> None:
+        """Show the window (once): the first page is in place by now."""
+        if not getattr(self, "_reveal_pending", False):
+            return
+        if not getattr(self, "_window_exists", True):
+            # On Windows CustomTkinter sets up the dark title bar as the main loop
+            # starts; show the window after that, so the title bar is dark from the start.
+            self.after(20, self._reveal_window)
+            return
+        self._reveal_pending = False
+        theme.fade_in(self)
+        self.after(30, self.focus_force)
+
+    def _page_stack(self):
+        if getattr(self, "_pages", None) is None:
+            pages = {"library": self.library_view, "downloads": self.downloads_view,
+                     "collections": self.collections_view, "community": self.community_view,
+                     "logs": self.logs_view, "settings": self.settings_view}
+            pages.update({key: tab.view for key, tab in self.catalog_tabs.items()})
+            self._pages = theme.PageStack(
+                self, pages, idle_check=lambda: time.monotonic() - self._last_input > 0.8)
+        return self._pages
+
+    def _page_prepare(self, name: str, opening: bool):
+        """What brings a page up to date before it is shown (opening=True) or drawn
+        ahead of time (opening=False: nothing that goes online)."""
+        if name in self.catalog_tabs:
+            tab = self.catalog_tabs[name]
+            if opening:
+                return tab.open
+            return tab.load_if_cached
+        if name == "downloads":
+            return self.refresh_downloaded_items
+        if name == "collections":
+            return self.refresh_collections_view
+        if name == "community":
+            if opening:
+                return self.open_community_tab
+            return lambda: (None if self._community_entries else self._load_community_from_cache())
+        return None
+
+    def _warm_pages(self) -> None:
+        """Draw every page ahead of time (while the app is idle), so switching is instant."""
+        order = ["downloads", "collections", "settings", "community", "logs",
+                 *self.catalog_tabs.keys(), "library"]
+        self._page_stack().warm_up(order, prepare_for=lambda n: self._page_prepare(n, opening=False))
 
     def _on_select_all_key(self, event=None):
         tab = getattr(self, "current_tab", "")
@@ -5567,6 +5615,26 @@ class ArchiveGUI(ctk.CTk):
         self._update_downloads_pager(total, pages)
         if not finished:
             self._dl_refresh_after = self.after(1, lambda: self.refresh_downloaded_items(items))
+        else:
+            self._prescan_download_items(items)
+
+    def _prescan_download_items(self, items: list) -> None:
+        """Queue background looks at every downloaded file not looked at yet: the pages
+        next to this one first, so turning a page shows finished rows straight away."""
+        size = DOWNLOAD_PAGE_SIZE
+        here = self._dl_page * size
+        order = list(range(here + size, min(len(items), here + 2 * size)))           # next page
+        order += list(range(max(0, here - size), here))                                # previous page
+        seen = set(order) | set(range(here, here + size))
+        order += [i for i in range(len(items)) if i not in seen]
+        jobs = []
+        for i in order:
+            name = items[i][0]
+            raw = name.replace(" (Extracted Only)", "")
+            if raw not in _ROW_SCAN_CACHE:
+                jobs.append((raw, self._entry_for_filename(name)))
+        if jobs:
+            prescan_downloads(jobs)
 
     def _update_downloads_pager(self, total: int, pages: int) -> None:
         # The pages are pages of downloaded files, so the queue-only view has no use for them.
@@ -7707,7 +7775,9 @@ class ArchiveGUI(ctk.CTk):
         elif fatx360 is None:
             self._set_hdd_status(f"FATX support unavailable: {FATX_IMPORT_ERROR}", error=True)
         elif not cfg.is_configured():
-            self._set_hdd_status("Not set up yet - press Refresh, pick a drive, then Scan.")
+            self._set_hdd_status("Not set up yet - press Refresh to look for your Xbox 360 drive."
+                                 if self._hdd_mode == HDD_MODE_FATX else
+                                 "Not set up yet - press Refresh, pick a drive, then Scan.")
         else:
             self._set_hdd_status(f"Saved: {cfg.label}{cfg.default_path}")
 
@@ -7770,10 +7840,12 @@ class ArchiveGUI(ctk.CTk):
             self.hdd_part_menu.set("(scanning...)")
         except Exception:
             pass
-        if self._selected_hdd_drive() is not None:
-            self.scan_hdd_partitions_action()
+        # The two modes list different drives (Xbox 360 mode only shows drives that
+        # hold a 360 partition), so look again once the list has been looked at before.
+        if self._hdd_drive_choices:
+            self.refresh_hdd_drives_action()
         else:
-            self._set_hdd_status("Press Refresh and pick a drive, then Scan.")
+            self._set_hdd_status("Press Refresh to look for drives.")
 
     def refresh_hdd_drives_action(self):
         if not HDD_SUPPORTED:
@@ -7782,11 +7854,11 @@ class ArchiveGUI(ctk.CTk):
             self._set_hdd_status(f"FATX support unavailable: {FATX_IMPORT_ERROR}", error=True)
             return
         self.hdd_refresh_btn.configure(state="disabled")
-        self._set_hdd_status("Looking for drives...")
-
         fatx_mode = self._hdd_mode == HDD_MODE_FATX
+        self._set_hdd_status("Looking for Xbox 360 drives..." if fatx_mode else "Looking for drives...")
 
         def worker():
+            unchecked = 0
             try:
                 drives = fatx360.list_physical_drives()
                 if fatx_mode:
@@ -7796,6 +7868,7 @@ class ArchiveGUI(ctk.CTk):
                         drives = drives + fatx360.list_usb_storage()
                     except Exception as exc:
                         log_event(f"HDD: could not look for Xbox 360 USB storage ({exc}).")
+                    drives, unchecked = self._only_xbox_drives(drives)
             except Exception as exc:
                 post_ui(lambda e=exc: self._set_hdd_status(f"Drive scan failed: {e}", error=True))
                 post_ui(lambda: self.hdd_refresh_btn.configure(state="normal"))
@@ -7804,26 +7877,77 @@ class ArchiveGUI(ctk.CTk):
             def apply():
                 self.hdd_refresh_btn.configure(state="normal")
                 self._hdd_drive_choices = drives
-                labels = [d.label for d in drives] or ["(no drives found)"]
+                empty = "(no Xbox 360 drives found)" if fatx_mode else "(no drives found)"
+                labels = [d.label for d in drives] or [empty]
                 self.hdd_drive_menu.configure(values=labels)
                 keep = next((d.label for d in drives if d.device_id == self.hdd_config.device_id), None)
                 self.hdd_drive_menu.set(keep or labels[0])
                 if not drives:
-                    self._set_hdd_status("No drives found.", error=True)
+                    self._hdd_part_choices = []
+                    self.hdd_part_menu.configure(values=["(no drive)"])
+                    self.hdd_part_menu.set("(no drive)")
+                    if fatx_mode and unchecked:
+                        self._set_hdd_status(
+                            "No Xbox 360 drives found. The app is not running as Administrator, "
+                            "so it could not look inside your hard drives - only console-formatted "
+                            "USB sticks can be found that way. Run it as Administrator and press "
+                            "Refresh.", error=True)
+                    elif fatx_mode:
+                        self._set_hdd_status(
+                            "No Xbox 360 drives found. Plug the 360 drive in (SATA, or a USB "
+                            "adapter) and press Refresh.", error=True)
+                    else:
+                        self._set_hdd_status("No drives found.", error=True)
                     return
-                selected = self._selected_hdd_drive()
-                if (self._hdd_mode == HDD_MODE_FATX and not fatx360.is_admin()
-                        and getattr(selected, "needs_admin", True)):
-                    self._set_hdd_status(
-                        f"Found {len(drives)} drive(s). Note: the app is not running as "
-                        "Administrator, so opening a drive for the Xbox 360 (FATX) mode will "
-                        "be denied. Normal drive mode does not need this.", error=True)
-                    return
-                self._set_hdd_status(f"Found {len(drives)} drive(s). Scanning the selected one...")
+                if fatx_mode:
+                    found = (f"Found {len(drives)} Xbox 360 drive{'s' if len(drives) != 1 else ''}"
+                             " (drives without an Xbox 360 partition are hidden).")
+                    if unchecked:
+                        found += (f" {unchecked} hard drive{'s' if unchecked != 1 else ''} could not be "
+                                  "checked: run the app as Administrator to include them.")
+                    self._hdd_found_note = found      # kept in front of the partition details
+                    self._set_hdd_status(found + " Reading the selected one...")
+                else:
+                    self._set_hdd_status(f"Found {len(drives)} drive(s). Scanning the selected one...")
                 self._on_hdd_drive_selected()
             post_ui(apply)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _only_xbox_drives(self, drives: list) -> tuple[list, int]:
+        """(the drives that hold an Xbox 360 FATX partition, how many could not be checked).
+
+        Runs on a worker thread. Looking is read-only and quick: a few bytes at the
+        spots a 360 drive, devkit drive, memory unit or console-formatted USB stick
+        keeps its partitions. Without Administrator rights Windows won't let the app
+        read a hard drive at all, so those are counted as unchecked rather than shown."""
+        found, unchecked = [], 0
+        admin = fatx360.is_admin()
+        for i, drive in enumerate(drives, 1):
+            if getattr(drive, "needs_admin", True) and not admin:
+                unchecked += 1
+                continue
+            post_ui(lambda i=i, n=len(drives): self._set_hdd_status(
+                f"Looking for Xbox 360 partitions - drive {i} of {n}..."))
+            dev = None
+            try:
+                dev = fatx360.open_disk(drive.device_id, writable=False)
+                parts = fatx360.probe_partitions(dev)
+            except Exception as exc:
+                message = str(exc) or exc.__class__.__name__
+                if "winerror 5" in message.lower():
+                    unchecked += 1
+                log_event(f"HDD: skipped {drive.device_id} while looking for Xbox 360 drives ({message}).")
+                continue
+            finally:
+                if dev is not None:
+                    try:
+                        dev.close()
+                    except Exception:
+                        pass
+            if parts:
+                found.append(drive)
+        return found, unchecked
 
     def _selected_hdd_drive(self):
         choice = self.hdd_drive_menu.get()
@@ -7941,8 +8065,11 @@ class ArchiveGUI(ctk.CTk):
                     note = security.describe()
                 else:
                     note = "No 360 security sector found (still fine if the partitions read)."
+                found_note = getattr(self, "_hdd_found_note", "")
+                self._hdd_found_note = ""
                 self._set_hdd_status(
-                    f"{len(parts)} partition(s) found - selected {biggest.name} "
+                    (found_note + "\n" if found_note else "")
+                    + f"{len(parts)} partition(s) found - selected {biggest.name} "
                     f"({format_size(biggest.size)}), the largest. {note}")
             post_ui(apply)
 
@@ -8499,6 +8626,40 @@ _ROW_SCAN_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="row-scan"
 _ROW_SCANS = {"pending": 0}
 
 
+_PRESCAN = {"queued": set()}
+# Its own single worker, so a row the app just changed (an extract finishing, a delete)
+# never waits behind a long list of background look-aheads.
+_PRESCAN_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="row-prescan")
+
+
+def prescan_downloads(jobs) -> None:
+    """Look at what is on disk for these downloaded files in the background, so every
+    page of the Downloads tab already knows its status line and buttons when it is
+    turned to. jobs: [(raw filename, entry), ...], the most urgent first."""
+    queued = _PRESCAN["queued"]
+    for raw, entry in jobs:
+        if raw in _ROW_SCAN_CACHE or raw in queued:
+            continue
+        queued.add(raw)
+
+        def work(raw=raw, entry=entry):
+            try:
+                if raw not in _ROW_SCAN_CACHE:
+                    result = scan_download_files(raw, entry)
+                    _ROW_SCAN_CACHE.setdefault(raw, result)
+                    _ROW_SCAN_CACHE.setdefault(result["raw_filename"], result)
+            except Exception:
+                pass
+            finally:
+                queued.discard(raw)
+
+        try:
+            _PRESCAN_POOL.submit(work)
+        except RuntimeError:
+            queued.discard(raw)
+            return
+
+
 def _row_scans_started() -> None:
     _ROW_SCANS["pending"] += 1
 
@@ -8602,9 +8763,16 @@ class DownloadItemFrame(ctk.CTkFrame):
         """Show exactly `wanted` (right to left), leaving the row alone if it already does."""
         if wanted == self._shown_buttons:
             return
-        for button in self._shown_buttons:
+        # Buttons are packed right to left, so the ones both lists start with can stay
+        # where they are; only the rest come off and go on. (Taking a button off and
+        # putting it back makes it draw itself again, which shows when a page turns.)
+        keep = 0
+        old = self._shown_buttons
+        while keep < len(old) and keep < len(wanted) and old[keep] is wanted[keep]:
+            keep += 1
+        for button in old[keep:]:
             button.pack_forget()
-        for button in wanted:
+        for button in wanted[keep:]:
             button.pack(side="right", padx=2)
         self._shown_buttons = list(wanted)
 
@@ -8673,8 +8841,12 @@ class DownloadItemFrame(ctk.CTkFrame):
         self.cancel_event = None
         self.is_active = self.is_uploading = self.is_working = False
         self.name_lbl.configure(text=display_name(filename))
-        self.iso_status_lbl.configure(text="", text_color=theme.MUTED)
-        self._show_buttons([])
+        if _ROW_SCAN_CACHE.get(self.raw_filename) is None:
+            # Nothing known about this file yet: don't leave the last file's status and
+            # buttons up. (Usually it is known - see prescan_downloads - and
+            # check_iso_and_files puts the right ones up in this same pass.)
+            self.iso_status_lbl.configure(text="", text_color=theme.MUTED)
+            self._show_buttons([])
 
     def _alive(self) -> bool:
         try:

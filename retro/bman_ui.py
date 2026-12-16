@@ -1688,6 +1688,11 @@ class ArchiveGUI(ctk.CTk):
 
     def __init__(self, index: Index):
         super().__init__()
+        # Kept hidden while it is being built, and shown once the first page is drawn,
+        # so the window appears finished instead of filling in piece by piece.
+        self.withdraw()
+        self._reveal_pending = True
+        self.after(4000, self._reveal_window)     # never stay hidden, whatever happens
         self.title("Bman Retro Downloader")
         self.geometry("1050x700")
         self.protocol("WM_DELETE_WINDOW", self.on_close_request)
@@ -1856,6 +1861,7 @@ class ArchiveGUI(ctk.CTk):
         self.after(2200, self._check_archive_support_at_startup)
 
         self.after(250, self._enforce_api_keys)
+        self.after(1500, self._warm_pages)
         self.after(3000, self._prepare_lists)
         threading.Thread(target=cleanup_update_leftovers, daemon=True,
                          name="update-cleanup").start()
@@ -2154,30 +2160,56 @@ class ArchiveGUI(ctk.CTk):
         if getattr(self, "_sidebar", None) is not None:
             self._sidebar.select(name, current_accent())
 
-        for frame in (self.library_view, self.downloads_view, self.collections_view,
-                      self.community_view, self.logs_view, self.settings_view):
-            frame.grid_forget()
-
         if name == "downloads":
             self.bulk_frame.grid()
         else:
             self.bulk_frame.grid_remove()
 
-        if name == "library":
-            self.library_view.grid(row=0, column=0, sticky="nsew")
-        elif name == "downloads":
-            self.downloads_view.grid(row=0, column=0, sticky="nsew")
-            self.refresh_downloaded_items()
-        elif name == "collections":
-            self.collections_view.grid(row=0, column=0, sticky="nsew")
-            self.refresh_collections_view()
-        elif name == "community":
-            self.community_view.grid(row=0, column=0, sticky="nsew")
-            self.open_community_tab()
-        elif name == "logs":
-            self.logs_view.grid(row=0, column=0, sticky="nsew")
-        elif name == "settings":
-            self.settings_view.grid(row=0, column=0, sticky="nsew")
+        # The page is filled in and drawn underneath the current one, then swapped in
+        # whole (see theme.PageStack), so you never watch it being put together.
+        self._page_stack().show(name, self._page_prepare(name, opening=True),
+                                on_shown=self._reveal_window if self._reveal_pending else None)
+
+    def _reveal_window(self) -> None:
+        """Show the window (once): the first page is in place by now."""
+        if not getattr(self, "_reveal_pending", False):
+            return
+        if not getattr(self, "_window_exists", True):
+            # On Windows CustomTkinter sets up the dark title bar as the main loop
+            # starts; show the window after that, so the title bar is dark from the start.
+            self.after(20, self._reveal_window)
+            return
+        self._reveal_pending = False
+        theme.fade_in(self)
+        self.after(30, self.focus_force)
+
+    def _page_stack(self):
+        if getattr(self, "_pages", None) is None:
+            pages = {"library": self.library_view, "downloads": self.downloads_view,
+                     "collections": self.collections_view, "community": self.community_view,
+                     "logs": self.logs_view, "settings": self.settings_view}
+            self._pages = theme.PageStack(
+                self, pages, idle_check=lambda: time.monotonic() - self._last_input > 0.8)
+        return self._pages
+
+    def _page_prepare(self, name: str, opening: bool):
+        """What brings a page up to date before it is shown (opening=True) or drawn
+        ahead of time (opening=False: nothing that goes online)."""
+        if name == "downloads":
+            return self.refresh_downloaded_items
+        if name == "collections":
+            return self.refresh_collections_view
+        if name == "community":
+            if opening:
+                return self.open_community_tab
+            return lambda: (None if self._community_entries else self._load_community_from_cache())
+        return None
+
+    def _warm_pages(self) -> None:
+        """Draw every page ahead of time (while the app is idle), so switching is instant."""
+        self._page_stack().warm_up(
+            ["downloads", "collections", "settings", "community", "logs", "library"],
+            prepare_for=lambda n: self._page_prepare(n, opening=False))
 
     def _on_select_all_key(self, event=None):
         if getattr(self, "current_tab", "") != "library":
@@ -5387,9 +5419,16 @@ class DownloadItemFrame(ctk.CTkFrame):
         """Show exactly `wanted` (right to left), leaving the row alone if it already does."""
         if wanted == self._shown_buttons:
             return
-        for button in self._shown_buttons:
+        # Buttons are packed right to left, so the ones both lists start with can stay
+        # where they are; only the rest come off and go on. (Taking a button off and
+        # putting it back makes it draw itself again, which shows when a page turns.)
+        keep = 0
+        old = self._shown_buttons
+        while keep < len(old) and keep < len(wanted) and old[keep] is wanted[keep]:
+            keep += 1
+        for button in old[keep:]:
             button.pack_forget()
-        for button in wanted:
+        for button in wanted[keep:]:
             button.pack(side="right", padx=2)
         self._shown_buttons = list(wanted)
 

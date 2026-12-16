@@ -98,6 +98,7 @@ def apply(ctk) -> None:
         theme.setdefault("CTkFont", {})["family"] = FONT_FAMILY
     _patch_outlined_buttons(ctk)
     _patch_tonal_buttons(ctk)
+    _patch_popup_fade(ctk)
 
 
 def _patch_outlined_buttons(ctk) -> None:
@@ -396,3 +397,233 @@ def segment_tone(accent: str) -> dict:
     tone = tone_colors(accent)
     return dict(selected_color=tone["fg_color"], selected_hover_color=tone["hover_color"],
                 text_color=TEXT)
+
+
+# --------------------------------------------------------------------------- page switching
+
+class PageStack:
+    """Every tab's page sits in the same spot; the open one is simply on top.
+
+    Hiding a page and showing another made Tk lay out and draw the new page in
+    front of you, a piece at a time (worst the first time, when every
+    CustomTkinter widget draws itself). Here a page is laid out and drawn while it
+    is still underneath the current one, and only brought to the front once it is
+    finished, so a switch is one clean swap. warm_up() does that ahead of time,
+    while the app is idle, so most switches are instant."""
+
+    def __init__(self, window, pages: dict, idle_check=None):
+        self.window = window
+        # name -> the widget that sits in the container. A CTkScrollableFrame page is
+        # really an outer frame holding a canvas; that outer frame is what gets
+        # stacked (raising the inner one would change nothing you can see).
+        self.pages = {name: getattr(frame, "_parent_frame", frame) for name, frame in pages.items()}
+        self.top = None                   # name of the page on top
+        self.drawn = set()                # pages that have been laid out and drawn at least once
+        self._token = 0
+        self._idle_check = idle_check     # () -> True when the mouse/keyboard are at rest
+        self._warm_queue: list = []
+        self._warm_names: list = []
+        self._prepare_for = lambda _name: None
+        self._pending = None              # page being drawn for show(), not on top yet
+        self._size = None
+        self._rewarm_after = None
+        # Resizing the window would make every page underneath lay itself out again
+        # too (several times slower). So while the size changes only the page on top
+        # stays in place; the others are drawn again once the resizing has stopped.
+        container = next(iter(self.pages.values())).master
+        container.bind("<Configure>", self._on_resize, add="+")
+
+    def _place(self, frame) -> None:
+        if not frame.winfo_manager():
+            frame.grid(row=0, column=0, sticky="nsew")
+        top = self.pages.get(self.top)
+        if top is not None and top is not frame:
+            try:
+                frame.lower(top)          # build it underneath what is showing now
+            except Exception:
+                pass
+
+    def show(self, name: str, prepare=None, on_shown=None) -> None:
+        frame = self.pages[name]
+        self._token += 1
+        token = self._token
+        self._pending = name
+        self._place(frame)
+        if prepare is not None:
+            prepare()                     # fill it in while it is still hidden
+        # Let Tk finish laying it out and every widget draw itself, then swap.
+        # A page that has been drawn before needs one quick pass, a new one a few.
+        rounds = 1 if name in self.drawn else 3
+        self._settle(token, name, rounds, on_shown)
+
+    def _settle(self, token, name, rounds, on_shown) -> None:
+        if token != self._token:
+            return                        # another tab was picked meanwhile
+        if rounds <= 0:
+            self._raise(name)
+            if on_shown is not None:
+                on_shown()
+            return
+        # after_idle lets the geometry managers run; the after() behind it lets the
+        # resize events they send (which is when CustomTkinter widgets draw) through.
+        self.window.after_idle(lambda: self.window.after(
+            1, lambda: self._settle(token, name, rounds - 1, on_shown)))
+
+    def _raise(self, name: str) -> None:
+        frame = self.pages[name]
+        self._pending = None
+        try:
+            if not frame.winfo_manager():
+                frame.grid(row=0, column=0, sticky="nsew")
+            frame.tkraise()
+        except Exception:
+            pass
+        self.top = name
+        self.drawn.add(name)
+
+    def _on_resize(self, event) -> None:
+        size = (event.width, event.height)
+        if self._size is None:
+            self._size = size
+            return
+        if size == self._size:
+            return
+        self._size = size
+        for name, frame in self.pages.items():
+            if name in (self.top, self._pending):
+                continue
+            try:
+                if frame.winfo_manager():
+                    frame.grid_remove()
+            except Exception:
+                pass
+            self.drawn.discard(name)
+        if self._rewarm_after is not None:
+            try:
+                self.window.after_cancel(self._rewarm_after)
+            except Exception:
+                pass
+        if self._warm_names:
+            self._rewarm_after = self.window.after(
+                700, lambda: self.warm_up(self._warm_names, self._prepare_for, delay_ms=0))
+
+    # -- drawing pages ahead of time --------------------------------------------------
+
+    def warm_up(self, names, prepare_for=None, delay_ms: int = 400) -> None:
+        """Lay out and draw these pages underneath the current one, one at a time,
+        whenever the mouse and keyboard are at rest."""
+        self._rewarm_after = None
+        self._warm_names = list(names)
+        self._warm_queue = [n for n in names if n in self.pages]
+        self._prepare_for = prepare_for or (lambda _name: None)
+        self.window.after(delay_ms, self._warm_next)
+
+    def _warm_next(self) -> None:
+        while self._warm_queue and (self._warm_queue[0] in self.drawn or self._warm_queue[0] == self.top):
+            self._warm_queue.pop(0)
+        if not self._warm_queue:
+            return
+        if self._idle_check is not None and not self._idle_check():
+            self.window.after(300, self._warm_next)     # someone is using the app: later
+            return
+        name = self._warm_queue.pop(0)
+        frame = self.pages[name]
+        self._place(frame)
+        try:
+            prepare = self._prepare_for(name)
+            if prepare is not None:
+                prepare()
+        except Exception as exc:
+            print(f"Preparing the {name} page failed: {exc}")
+
+        def done():
+            if self.top != name:
+                self.drawn.add(name)
+            self.window.after(250, self._warm_next)
+
+        self.window.after_idle(lambda: self.window.after(
+            1, lambda: self.window.after_idle(lambda: self.window.after(1, done))))
+
+
+def fade_in(window, paint_ms: int = 90, steps=(0.35, 0.7, 1.0), step_ms: int = 16) -> None:
+    """Show a hidden window already painted, with a short fade.
+
+    The window is shown fully transparent first, so Windows paints every widget
+    while nobody can see it, then it fades in over a few frames. Without a
+    compositor (plain X11) the transparency does nothing and the window simply
+    appears. It always ends fully opaque, even if a step goes wrong."""
+    try:
+        window.attributes("-alpha", 0.0)
+        faded = True
+    except Exception:
+        faded = False
+    try:
+        if window.state() == "withdrawn":
+            window.deiconify()
+        window.lift()
+    except Exception:
+        pass
+    if not faded:
+        return
+
+    def opaque():
+        try:
+            window.attributes("-alpha", 1.0)
+        except Exception:
+            pass
+
+    def step(i=0):
+        if i >= len(steps):
+            return opaque()
+        try:
+            window.attributes("-alpha", steps[i])
+        except Exception:
+            return opaque()
+        window.after(step_ms, lambda: step(i + 1))
+
+    window.after(paint_ms, step)
+    window.after(paint_ms + step_ms * len(steps) + 400, opaque)   # belt and braces
+
+
+def _patch_popup_fade(ctk) -> None:
+    """Pop-up windows (confirmations, the API keys prompt, What's New...) paint
+    themselves while still invisible and then fade in, instead of flashing up and
+    filling in. Nothing else about them changes; a window something keeps hidden
+    on purpose stays hidden (only its transparency is touched)."""
+    cls = ctk.CTkToplevel
+    if getattr(cls, "_bman_fade_patch", False):
+        return
+    original = cls.__init__
+
+    def __init__(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        try:
+            self.attributes("-alpha", 0.0)
+        except Exception:
+            return
+
+        def opaque():
+            try:
+                self.attributes("-alpha", 1.0)
+            except Exception:
+                pass
+
+        def step(levels=(0.35, 0.7, 1.0)):
+            if not levels:
+                return
+            try:
+                self.attributes("-alpha", levels[0])
+            except Exception:
+                return
+            self.after(16, lambda: step(levels[1:]))
+
+        # The subclass builds its contents right after this returns; the fade starts
+        # once the event loop has run, so by then everything has been laid out.
+        try:
+            self.after(70, step)
+            self.after(500, opaque)            # always ends fully visible
+        except Exception:
+            opaque()
+
+    cls.__init__ = __init__
+    cls._bman_fade_patch = True
