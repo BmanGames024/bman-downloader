@@ -1,4 +1,9 @@
 {
+  "2.03": [
+    "Fixed downloads freezing near the end when archive.org is slow to respond",
+    "A download that keeps failing now stops with an error instead of hanging forever",
+    "If archive.org stops sending data for 3 minutes, the download stops and tells you to try again later"
+  ],
   "2.02": [
     "Downloads tab now shows what each game will end up as, while it is queued and while it downloads (GOD or XEX, and where it gets uploaded)",
     "Changed XISO to XEX everywhere in the app",

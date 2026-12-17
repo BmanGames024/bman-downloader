@@ -7763,15 +7763,22 @@ class _Piece:
     start..end inclusive; pos is the next byte still to arrive. Changed only under the
     download's scheduling lock."""
     __slots__ = ("start", "pos", "end", "owner", "failures", "began", "began_pos",
-                 "last_progress", "host")
+                 "last_progress", "host", "streaming", "hedged", "last_error")
 
-    def __init__(self, start: int, end: int, owner: int, failures: int = 0):
+    def __init__(self, start: int, end: int, owner: int, failures: int = 0,
+                 hedged: int = 0, last_error=None):
         self.start = self.pos = self.began_pos = start
         self.end = end
         self.owner = owner
         self.failures = failures
         self.began = self.last_progress = time.monotonic()
         self.host = ""
+        # True once the server has answered this piece's current request and data is
+        # flowing. Until then the request is still waiting for archive.org to reply,
+        # which can take many seconds when it is busy: that is not a stall.
+        self.streaming = False
+        self.hedged = hedged            # times this range was re-fetched for being slow
+        self.last_error = last_error
 
 
 class Downloader:
@@ -7779,13 +7786,19 @@ class Downloader:
 
     # End of a download (see _fetch_parallel): connections left without work help out.
     tail_min_piece = 1024 * 1024        # never split a piece into halves smaller than this
-    tail_stall_seconds = 6.0            # a piece with no data for this long is taken over
+    tail_stall_seconds = 10.0           # a flowing piece with no data for this long is taken over
     tail_hedge_after = 2.5              # a small piece this old ...
     tail_hedge_eta = 4.0                # ... still needing this long is fetched again elsewhere
     # A streamed piece that receives nothing for this long is dropped and asked for again
     # (curl's "Operation too slow ... in the last N seconds"). It was 60: every stuck
     # connection then sat idle for a full minute.
     range_stall_timeout = 30
+    # A request archive.org has not answered at all after this long is handed to another
+    # connection (normally the request's own timeout ends it before then).
+    tail_no_reply_seconds = 45.0
+    # Nothing at all arrived on any connection for this long: archive.org has stopped
+    # sending, so the download fails with a message instead of sitting there forever.
+    no_data_limit = 180.0
 
     max_segments = DEFAULT_MAX_SEGMENTS
     min_bytes_per_segment = DEFAULT_MIN_SEGMENT_MB * 1024 * 1024
@@ -8072,9 +8085,10 @@ class Downloader:
             if payload is not None:
                 progress_callback(*payload)
 
-        def assign(worker_id: int, start: int, end: int, failures: int = 0) -> "_Piece":
+        def assign(worker_id: int, start: int, end: int, failures: int = 0,
+                   hedged: int = 0, last_error=None) -> "_Piece":
             # (called with sched held)
-            piece = _Piece(start, end, worker_id, failures)
+            piece = _Piece(start, end, worker_id, failures, hedged, last_error)
             pieces.append(piece)
             return piece
 
@@ -8082,30 +8096,62 @@ class Downloader:
             """Under sched: a piece of someone else's for this idle connection, or None."""
             now = time.monotonic()
             stalled = split = slow = None
+            # Typical speed of a flowing connection right now: only a piece far slower
+            # than that (a slow node) is worth fetching again elsewhere. When archive.org
+            # is slow everywhere, a new request would be no faster and only start over.
+            rates = [(p.pos - p.began_pos) / max(now - p.began, 1e-3) for p in pieces
+                     if p.streaming and p.end >= p.pos and now - p.began >= self.tail_hedge_after]
+            typical = sorted(rates)[len(rates) // 2] if rates else 0.0
             for piece in pieces:
                 left = piece.end - piece.pos + 1
                 if left <= 0:
                     continue
                 idle = now - piece.last_progress
-                if idle >= self.tail_stall_seconds:
+                # A request archive.org has not answered yet is left alone for much
+                # longer: taking it over would only send a new request that waits just
+                # as long, again and again, and nothing would ever arrive.
+                limit = self.tail_stall_seconds if piece.streaming else self.tail_no_reply_seconds
+                if idle >= limit:
                     if stalled is None or idle > now - stalled.last_progress:
                         stalled = piece
+                elif not piece.streaming:
+                    continue        # still waiting for its reply: splitting it would only wait twice
                 elif left >= 2 * self.tail_min_piece:
                     if split is None or left > split.end - split.pos + 1:
                         split = piece
-                elif now - piece.began >= self.tail_hedge_after:
+                elif piece.hedged < 1 and now - piece.began >= self.tail_hedge_after:
                     rate = (piece.pos - piece.began_pos) / max(now - piece.began, 1e-3)
                     eta = left / rate if rate > 0 else float("inf")
-                    if eta >= self.tail_hedge_eta and (slow is None or eta > slow[1]):
+                    if (eta >= self.tail_hedge_eta and rate < 0.4 * typical
+                            and (slow is None or eta > slow[1])):
                         slow = (piece, eta)
-            victim = stalled or (slow[0] if slow and not split else None)
-            if victim is not None:
-                # Take over the rest: the old owner stops at its next chunk.
+            if stalled is not None:
+                # Take over the rest: the old owner stops at its next chunk. Counts as a
+                # failed attempt, so a range that never comes fails the download (with
+                # a message) instead of being passed around forever.
+                victim = stalled
+                idle = now - victim.last_progress
+                reason = (f"no data for {idle:.0f}s" if victim.streaming
+                          else f"no reply for {idle:.0f}s")
                 start, end = victim.pos, victim.end
                 victim.end = victim.pos - 1
                 victim.owner = None
                 tail["takeovers"] += 1
-                return assign(worker_id, start, end, victim.failures), victim.host
+                attempt = victim.failures + 1
+                log_event(f"  chunk {victim.start}: {reason} from {victim.host or 'the node'} - "
+                          f"another connection takes over (attempt {attempt}/{self.max_retries})")
+                return (assign(worker_id, start, end, attempt, victim.hedged, reason),
+                        victim.host)
+            if slow is not None and split is None:
+                # Flowing, but so slowly it would hold up the end: fetch the rest from
+                # another node, once (a slow node is not a failure).
+                victim = slow[0]
+                start, end = victim.pos, victim.end
+                victim.end = victim.pos - 1
+                victim.owner = None
+                tail["takeovers"] += 1
+                return (assign(worker_id, start, end, victim.failures, victim.hedged + 1,
+                               victim.last_error), victim.host)
             if split is not None:
                 left = split.end - split.pos + 1
                 mid = split.pos + left // 2
@@ -8183,7 +8229,10 @@ class Downloader:
                     offset, end = piece.pos, piece.end
                     if piece.failures >= self.max_retries:
                         raise DownloadError(
-                            f"range {offset}-{end} failed after {piece.failures} attempts: {last_err}")
+                            f"range {offset}-{end} failed after {piece.failures} attempts: "
+                            f"{last_err or piece.last_error}")
+                    piece.streaming = False             # a new request: waiting for a reply
+                    piece.last_progress = time.monotonic()
                 url = urls[url_idx % len(urls)]
                 host = urlparse(url).netloc
                 piece.host = host
@@ -8201,6 +8250,11 @@ class Downloader:
                         code = resp.status_code
                         resp.close()
                         raise _TransientDownloadError(f"HTTP {code} (expected 206)")
+                    with sched:
+                        if piece.owner == worker_id:
+                            piece.streaming = True      # answered: from here a gap is a stall
+                            piece.last_progress = piece.began = time.monotonic()
+                            piece.began_pos = piece.pos  # its speed counts from here
 
                     for chunk in resp.iter_content(chunk_size=self.chunk_size):
                         if cancel_event and cancel_event.is_set():
@@ -8247,6 +8301,7 @@ class Downloader:
                     url_idx += 1
                     with sched:
                         piece.failures += 1
+                        piece.last_error = exc
                         attempt = piece.failures
                         mine = piece.owner == worker_id
                     if not mine:
@@ -8274,6 +8329,7 @@ class Downloader:
                        for i in range(workers)]
             for thread in threads:
                 thread.start()
+            seen_bytes, seen_at = -1, time.monotonic()
             try:
                 while True:
                     if errors:
@@ -8281,6 +8337,16 @@ class Downloader:
                     if all_in():
                         break           # done: anything still hanging is left to time out
                     if not any(thread.is_alive() for thread in threads):
+                        break
+                    now = time.monotonic()
+                    if state["received"] != seen_bytes:
+                        seen_bytes, seen_at = state["received"], now
+                    elif now - seen_at >= self.no_data_limit:
+                        log_event(f"  no data from archive.org for {now - seen_at:.0f}s "
+                                  f"at {format_size(seen_bytes)} of {format_size(total)} - giving up")
+                        errors.append(DownloadError(
+                            f"archive.org stopped sending data for {self.no_data_limit / 60:.0f} "
+                            "minutes - try again later."))
                         break
                     time.sleep(0.05)
             finally:
