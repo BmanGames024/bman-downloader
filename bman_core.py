@@ -3936,7 +3936,7 @@ UPLOAD_KIND_LABELS = {
     "god": "GOD format",
     "content": "title ID content",
     "needs_install_extract": "install disc (title ID content)",
-    "xiso": "extracted XISO",
+    "xiso": "extracted XEX",
     "files": "extracted files",
 }
 
@@ -8832,7 +8832,7 @@ def run_god(iso_path: Path, output_god_dir: Path, progress_callback, game: str,
 def run_extract_xiso(iso_path: Path, marker_dir: Path, progress_callback, game: str) -> bool:
     """Extract an ISO with xgd_extract into <ISO folder>/<ISO name>/ (the Extract ISO option)."""
     if progress_callback:
-        progress_callback("Extracting XISO...")
+        progress_callback("Extracting XEX...")
     out_dir = iso_path.parent / iso_path.stem      # loose files go next to the ISO, named after it
     try:
         inside_extracted = EXTRACT_DIR.resolve() in out_dir.resolve().parents
@@ -8869,7 +8869,7 @@ def convert_to_god_or_xiso(iso_path: Path, game_root: Path, progress_callback, g
         shutil.rmtree(output_god_dir, ignore_errors=True)
     log_event(f"GOD conversion failed for {game} - extracting it as XISO instead.")
     if progress_callback:
-        progress_callback("GOD conversion failed - extracting as XISO instead...")
+        progress_callback("GOD conversion failed - extracting as XEX instead...")
     if run_extract_xiso(iso_path, game_root, progress_callback, game):
         log_event(f"{game} was extracted as XISO instead of GOD (GOD conversion failed).")
         return True

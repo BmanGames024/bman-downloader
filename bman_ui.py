@@ -43,7 +43,7 @@ from bman_core import (
     _has_iso, _shade, _write_archive_credentials, accent_fg, accent_hover,
     analyze_upload_target, apply_download_settings, apply_update, bulk_convert_iso,
     check_for_update, cleanup_update_leftovers, mark_whats_new_seen, remember_update_notes, whats_new_build, whats_new_check,
-    is_install_disc_name, is_multi_disc_play_name, conversion_mode_for, is_dlc_disc_name,
+    is_install_disc_name, is_multi_disc_play_name, conversion_mode_for, is_dlc_disc_name, is_indie_entry,
     LOG_VIEW_MAX_LINES,
     can_update_from_source, install_source_update, relaunch_from_source, community_can_share, community_entry_stamp,
     content_scan_depth,
@@ -391,7 +391,7 @@ class FtpFormatDialog(ctk.CTkToplevel):
         self.mode_var = ctk.StringVar(value="2")
         for value, label in (
             ("2", "Convert to GOD (games on demand), then upload"),
-            ("1", "Extract XISO (loose files), then upload"),
+            ("1", "Extract XEX, then upload"),
             ("3", "Do not convert anything - upload what is already converted/extracted"),
         ):
             ctk.CTkRadioButton(self, text=label, variable=self.mode_var, value=value).pack(
@@ -1258,7 +1258,7 @@ class CollectionQueueDialog(ctk.CTkToplevel):
                          font=ctk.CTkFont(size=13, weight="bold")).pack(anchor="w", padx=20)
             for value, label in (
                 ("2", "GOD (games on demand)"),
-                ("1", "Extracted XISO (loose files)"),
+                ("1", "XEX"),
                 ("3", "Just download - no conversion"),
             ):
                 ctk.CTkRadioButton(self, text=label, variable=self.mode_var, value=value).pack(
@@ -4827,11 +4827,13 @@ class ArchiveGUI(ctk.CTk):
                 row = widget
                 break
 
+        shared = False
         if row is not None:
             row._listing_row = False
             row.entry = entry
             if row.is_active and row.cancel_event is not None and row in self._live_download_rows():
                 job.cancel_event = row.cancel_event      # queued twice: both share the row's Cancel
+                shared = True
             else:
                 row.cancel_event = job.cancel_event
             row.is_active = True
@@ -4841,6 +4843,11 @@ class ArchiveGUI(ctk.CTk):
             row.pack(fill="x", pady=5, padx=5)
 
         job.row = row
+        if not job.started and not shared:
+            # Waiting its turn: say what it will become, so the queue can be checked at a glance.
+            plan = self._download_plan_text(job, queued=True)
+            if plan:
+                row.show_plan(plan)
         self._dl_live.append(job)
         job.ready.set()
 
@@ -5075,7 +5082,7 @@ class ArchiveGUI(ctk.CTk):
             log_event(f"Every selected item goes to {self._forced_upload_note(destination)} - "
                       f"no folder to pick.")
         elif destination in ("ftp", "hdd"):
-            what = {"2": "the GOD conversions", "1": "the extracted XISOs"}.get(
+            what = {"2": "the GOD conversions", "1": "the extracted XEX games"}.get(
                 mode, "the downloaded files")
             if destination == "ftp":
                 where = self.require_ftp_destination(
@@ -5128,7 +5135,7 @@ class ArchiveGUI(ctk.CTk):
             elif entry.allow_iso_conversion and conv_mode == "2":
                 what = "the GOD conversion"
             elif entry.allow_iso_conversion and conv_mode == "1":
-                what = "the extracted XISO"
+                what = "the extracted XEX game"
             else:
                 what = "the extracted files"
 
@@ -5267,6 +5274,9 @@ class ArchiveGUI(ctk.CTk):
             return None
 
         post_ui(lambda d=dl_item: d.update_status("Queued / Downloading..."))
+        plan = self._download_plan_text(job)
+        if plan:
+            post_ui(lambda d=dl_item, t=plan: d.show_plan(t))
         try:
             dl_slot = ("dl-progress", id(dl_item))
 
@@ -5298,11 +5308,43 @@ class ArchiveGUI(ctk.CTk):
                 log_event(f"ERROR downloading '{entry.name}': {exc} - moving on to the next download.")
             return None
 
+    @staticmethod
+    def _download_plan_text(job, queued: bool = False) -> str:
+        """Shown under a row's bar while it waits in the queue and while it downloads:
+        what the file becomes once it is in."""
+        try:
+            entry, mode = job.entry, job.conv_mode
+            name = getattr(entry, "name", "") or ""
+            catalog = catalog_for_entry(entry)
+            if catalog is not None:
+                what = f"unpacked as an Xbox 360 {catalog.noun}"
+            elif is_install_disc_name(name):
+                what = "extracted to its title ID folder (install disc)"
+            elif entry_is_content(entry) or is_indie_entry(entry):
+                what = "extracted as title ID content"
+            elif mode == "2":
+                what = "converted to GOD"
+            elif mode == "1":
+                what = "extracted to XEX"
+            elif Path(name).suffix.lower() == ".iso":
+                what = "kept as an ISO"
+            else:
+                what = "unpacked"
+            upload = job.upload_job[0] if job.upload_job else None
+            if upload == "hdd":
+                what += ", then written to the Xbox hard drive"
+            elif upload == "ftp":
+                what += ", then uploaded to the console over FTP"
+            return f"Queued - will be {what}" if queued else f"After download: {what}"
+        except Exception:
+            return ""
+
     def _process_job(self, job, dest):
         """Extract / convert a downloaded game, then upload it if that was asked for."""
         dl_item = job.row
         entry, conv_mode, cancel_event, upload_job = (
             job.entry, job.conv_mode, job.cancel_event, job.upload_job)
+        post_ui(lambda d=dl_item: d.show_plan(""))     # downloading is over: processing reports above
 
         if cancel_event.is_set():       # cancelled while it waited for its turn
             post_ui(lambda d=dl_item: d.update_status("Cancelled"))
@@ -5322,7 +5364,7 @@ class ArchiveGUI(ctk.CTk):
                 else:
                     god_dir = EXTRACT_DIR / Path(dest).stem / "GOD_Output"
                     fell_back = conv_mode == "2" and not (god_dir.exists() and any(god_dir.iterdir()))
-                    done_text = ("Completed as XISO (GOD conversion failed)" if fell_back
+                    done_text = ("Completed as XEX (GOD conversion failed)" if fell_back
                                  else "Completed!")
 
                     def _on_success(d=dl_item, t=done_text):
@@ -5713,7 +5755,7 @@ class ArchiveGUI(ctk.CTk):
         if mode == "2":
             what = "Everything is converted to GOD first, then uploaded"
         elif mode == "1":
-            what = "Everything is extracted as XISO (loose files) first, then uploaded"
+            what = "Everything is extracted as XEX first, then uploaded"
         else:
             what = "Everything already converted or extracted gets uploaded as-is"
 
@@ -6571,7 +6613,7 @@ class ArchiveGUI(ctk.CTk):
                       f"{self._forced_upload_note(destination)} - no folder to pick.")
         elif destination in ("ftp", "hdd"):
             count = len(collection.games)
-            result_what = {"2": "the GOD conversions", "1": "the extracted XISOs"}.get(
+            result_what = {"2": "the GOD conversions", "1": "the extracted XEX games"}.get(
                 mode, "the downloaded files")
             if destination == "ftp":
                 where = self.require_ftp_destination(
@@ -7359,29 +7401,6 @@ class ArchiveGUI(ctk.CTk):
         self.update_status_lbl = ctk.CTkLabel(self.settings_view, text="", text_color=theme.MUTED,
                                               wraplength=600, justify="left")
         self.update_status_lbl.pack(anchor="w", pady=(6, 15))
-
-        self.setup_archives_section()
-
-    def setup_archives_section(self):
-        ctk.CTkLabel(self.settings_view, text="Archives",
-                     font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", pady=(25, 5))
-        ctk.CTkLabel(
-            self.settings_view,
-            text=".zip, .7z and .rar downloads are unpacked by the app itself - 7-Zip is not needed.",
-            wraplength=600,
-            justify="left",
-        ).pack(anchor="w", pady=(0, 5))
-        self.archive_support_lbl = ctk.CTkLabel(self.settings_view, text="", text_color=theme.MUTED,
-                                               wraplength=600, justify="left")
-        self.archive_support_lbl.pack(anchor="w", pady=(0, 15))
-        try:
-            problems = [f".{kind}: {problem}" for kind, problem in archive_support().items() if problem]
-        except Exception as exc:
-            problems = [str(exc)]
-        if problems:
-            self.archive_support_lbl.configure(text="\n".join(problems), text_color=theme.WARNING)
-        else:
-            self.archive_support_lbl.configure(text="zip, 7z and rar support: ready", text_color=theme.SUCCESS)
 
     def setup_archive_auth_section(self):
         creds = grab_archive_credentials()
@@ -8728,7 +8747,7 @@ class DownloadItemFrame(ctk.CTkFrame):
         "extract_zip_btn": dict(text="Extract Zip", width=90, command="action_extract_zip", accent=True),
         "convert_god_btn": dict(text="Convert to GOD", width=100, fg_color="#2b8a3e",
                                 hover_color="#236c31", command="action_convert_god"),
-        "extract_xiso_btn": dict(text="Extract XISO", width=90, fg_color="#2b8a3e",
+        "extract_xiso_btn": dict(text="Extract XEX", width=90, fg_color="#2b8a3e",
                                  hover_color="#236c31", command="action_extract_xiso"),
         "ftp_upload_btn": dict(text="Upload via FTP", width=100, fg_color="#7a4bbd",
                                hover_color="#623a99", command="action_upload_ftp", locked=True),
@@ -8817,6 +8836,8 @@ class DownloadItemFrame(ctk.CTkFrame):
         # Anything that reports on the row (a download, extract, upload) clears it,
         # so a row with updates possibly still on their way is never handed to another file.
         self._listing_row = False
+        # While the file downloads, the line under the bar says what it becomes (show_plan).
+        self._plan_text = ""
 
         if self.cancel_event:
             self._show_buttons([self.cancel_btn])
@@ -8825,6 +8846,18 @@ class DownloadItemFrame(ctk.CTkFrame):
         label = self.iso_status_lbl
         if label.cget("text") != text or label.cget("text_color") != color:
             label.configure(text=text, text_color=color)
+
+    def show_plan(self, text: str) -> None:
+        """Queued or downloading: the line under the bar says what the file becomes (GOD,
+        XEX...). An empty text ends that, once the download is over."""
+        had_plan = bool(self._plan_text)
+        self._plan_text = text
+        if not self._alive():
+            return
+        if text:
+            self._set_status_line(text, theme.MUTED)
+        elif had_plan:
+            self._set_status_line("", theme.MUTED)
 
     def hide_cancel(self) -> None:
         cancel = self.__dict__.get("cancel_btn")
@@ -8840,6 +8873,7 @@ class DownloadItemFrame(ctk.CTkFrame):
         self.entry = entry
         self.cancel_event = None
         self.is_active = self.is_uploading = self.is_working = False
+        self._plan_text = ""
         self.name_lbl.configure(text=display_name(filename))
         if _ROW_SCAN_CACHE.get(self.raw_filename) is None:
             # Nothing known about this file yet: don't leave the last file's status and
@@ -8896,6 +8930,7 @@ class DownloadItemFrame(ctk.CTkFrame):
             return
         self.status_lbl.configure(text=text)
         if "Completed" in text or "Error" in text or "Cancelled" in text or "Complete!" in text:
+            self._plan_text = ""
             self.is_active = False
             self.hide_cancel()
             self.check_iso_and_files()
@@ -8993,6 +9028,8 @@ class DownloadItemFrame(ctk.CTkFrame):
             text, color = "Title ID content (from this source) - not extracted yet", theme.MUTED
         else:
             text, color = "No ISO/GOD detected yet", theme.MUTED
+        if self._plan_text:
+            text, color = self._plan_text, theme.MUTED      # still downloading: keep saying what it becomes
         # Compared with what the label really shows (not a remembered copy): turning a
         # page blanks it, and uploads write their progress into it.
         self._set_status_line(text, color)
@@ -9097,16 +9134,16 @@ class DownloadItemFrame(ctk.CTkFrame):
 
         def run_extraction():
             self.is_working = True
-            post_ui(lambda: self.update_status("Extracting XISO..."))
+            post_ui(lambda: self.update_status("Extracting XEX..."))
             try:
                 def prog_cb(msg):
                     post_ui_latest(("row-status", id(self)),
                                    lambda m=msg: self.update_status(m))
                 success = handle_post_download(archive_path, entry=self.entry, conversion_mode="1", progress_callback=prog_cb)
                 if success:
-                    post_ui(lambda: self.update_status("XISO Extraction Complete!"))
+                    post_ui(lambda: self.update_status("XEX Extraction Complete!"))
                 else:
-                    post_ui(lambda: self.update_status("XISO Extraction Failed."))
+                    post_ui(lambda: self.update_status("XEX Extraction Failed."))
             except Exception as e:
                 post_ui(lambda e=e: self.update_status(f"Error: {e}"))
             self.is_working = False

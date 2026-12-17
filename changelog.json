@@ -1,4 +1,9 @@
 {
+  "2.02": [
+    "Downloads tab now shows what each game will end up as, while it is queued and while it downloads (GOD or XEX, and where it gets uploaded)",
+    "Changed XISO to XEX everywhere in the app",
+    "Removed the Archives section from Settings"
+  ],
   "2.01": [
     "Fixed downloads slowing down to basically 0 at like 97% to 99%"
   ],

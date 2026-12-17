@@ -4647,29 +4647,6 @@ class ArchiveGUI(ctk.CTk):
                                               wraplength=600, justify="left")
         self.update_status_lbl.pack(anchor="w", pady=(6, 15))
 
-        self.setup_archives_section()
-
-    def setup_archives_section(self):
-        ctk.CTkLabel(self.settings_view, text="Archives",
-                     font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", pady=(25, 5))
-        ctk.CTkLabel(
-            self.settings_view,
-            text=".zip, .7z and .rar downloads are unpacked by the app itself - 7-Zip is not needed.",
-            wraplength=600,
-            justify="left",
-        ).pack(anchor="w", pady=(0, 5))
-        self.archive_support_lbl = ctk.CTkLabel(self.settings_view, text="", text_color=theme.MUTED,
-                                               wraplength=600, justify="left")
-        self.archive_support_lbl.pack(anchor="w", pady=(0, 15))
-        try:
-            problems = [f".{kind}: {problem}" for kind, problem in archive_support().items() if problem]
-        except Exception as exc:
-            problems = [str(exc)]
-        if problems:
-            self.archive_support_lbl.configure(text="\n".join(problems), text_color=theme.WARNING)
-        else:
-            self.archive_support_lbl.configure(text="zip, 7z and rar support: ready", text_color=theme.SUCCESS)
-
     def setup_archive_auth_section(self):
         creds = grab_archive_credentials()
         s3 = creds.get("s3") or {}
