@@ -1,4 +1,7 @@
 {
+  "2.04": [
+    "Fixed XDK drives not showing up"
+  ],
   "2.03": [
     "Fixed downloads freezing near the end when archive.org is slow to respond",
     "A download that keeps failing now stops with an error instead of hanging forever",

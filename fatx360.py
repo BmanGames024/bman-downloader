@@ -836,6 +836,14 @@ def probe_partitions(dev: BlockDevice, include_unknown_offsets: bool = True) -> 
         part = _partition_at(dev, name, offset, size)
         if part is not None and part.endian == "big" and _mountable(dev, part):
             found.append(part)
+    if found:
+        # A devkit partition table is the whole layout: the retail offsets don't
+        # apply. A drive that was retail before it was XDK-formatted still has old
+        # retail superblocks at 0x120EB0000 / 0x130EB0000, inside the devkit PixDump
+        # area. The stale "Data" one runs to the end of the disk, so it looked bigger
+        # than the real Devkit Content partition and got picked as "the largest" --
+        # it lists as empty/old, and writing to it would land on top of devkit data.
+        return found
     taken = [(p.offset, p.offset + p.size) for p in found]
 
     if include_unknown_offsets and not found:
@@ -857,7 +865,9 @@ def probe_partitions(dev: BlockDevice, include_unknown_offsets: bool = True) -> 
         if any(a <= offset < b for a, b in taken):
             continue
         part = _partition_at(dev, name, offset, size)
-        if part is not None:
+        # Check the geometry too, not just the magic, so a leftover superblock
+        # that doesn't add up isn't offered as a partition.
+        if part is not None and _mountable(dev, part):
             found.append(part)
 
     return found
