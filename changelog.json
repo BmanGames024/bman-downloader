@@ -1,4 +1,7 @@
 {
+  "2.05": [
+    "Behind-the-scenes cleanup: download timing and folder settings are now kept in one place"
+  ],
   "2.04": [
     "Fixed XDK drives not showing up"
   ],

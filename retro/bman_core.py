@@ -28,6 +28,10 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import bman_archive          # shared with the main app (lives next to BmanDownloader.py)
+from bman_settings import (  # shared tuning values (the main app's bman_settings.py)
+    ARCHIVE_KEY_CHECK_TIMEOUT, DOWNLOAD_TAIL_STALL_SECONDS, DOWNLOAD_TAIL_NO_REPLY_SECONDS,
+    DOWNLOAD_STALL_TIMEOUT, DOWNLOAD_NO_DATA_LIMIT,
+)
 from bman_archive import RAR_7Z_SUFFIXES, ArchiveExtractError, archive_support
 
 
@@ -885,7 +889,6 @@ KEYS_OK = "ok"                  # archive.org accepted the keys and said whose a
 KEYS_REJECTED = "rejected"      # archive.org answered and said the keys are not valid
 KEYS_UNREACHABLE = "unreachable"  # no clear answer (no internet, archive.org down, odd reply)
 
-ARCHIVE_KEY_CHECK_TIMEOUT = 20
 
 
 def verify_archive_s3_keys(access: str, secret: str) -> tuple[str, str, str]:
@@ -2935,19 +2938,19 @@ class Downloader:
 
     # End of a download (see _fetch_parallel): connections left without work help out.
     tail_min_piece = 1024 * 1024        # never split a piece into halves smaller than this
-    tail_stall_seconds = 10.0           # a flowing piece with no data for this long is taken over
+    tail_stall_seconds = DOWNLOAD_TAIL_STALL_SECONDS     # bman_settings.py
     tail_hedge_after = 2.5              # a small piece this old ...
     tail_hedge_eta = 4.0                # ... still needing this long is fetched again elsewhere
     # A streamed piece that receives nothing for this long is dropped and asked for again
     # (curl's "Operation too slow ... in the last N seconds"). It was 60: every stuck
     # connection then sat idle for a full minute.
-    range_stall_timeout = 30
+    range_stall_timeout = DOWNLOAD_STALL_TIMEOUT          # bman_settings.py
     # A request archive.org has not answered at all after this long is handed to another
     # connection (normally the request's own timeout ends it before then).
-    tail_no_reply_seconds = 45.0
+    tail_no_reply_seconds = DOWNLOAD_TAIL_NO_REPLY_SECONDS  # bman_settings.py
     # Nothing at all arrived on any connection for this long: archive.org has stopped
     # sending, so the download fails with a message instead of sitting there forever.
-    no_data_limit = 180.0
+    no_data_limit = DOWNLOAD_NO_DATA_LIMIT               # bman_settings.py
 
     max_segments = DEFAULT_MAX_SEGMENTS
     min_bytes_per_segment = DEFAULT_MIN_SEGMENT_MB * 1024 * 1024

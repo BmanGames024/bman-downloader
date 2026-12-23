@@ -16,7 +16,7 @@ The Retro Downloader has its own settings in retro\\bman_core.py.
 # ============================================================================
 # Raise APP_VERSION for every release and set the same number in version.json on GitHub.
 
-APP_VERSION = "2.04"
+APP_VERSION = "2.05"
 
 # What changed in each version (the "What's New" popup) lives in changelog.json, not here.
 # Edit changelog.json in the repo on GitHub: the app downloads it the first time it opens
@@ -117,6 +117,11 @@ GAMERPIC_SOURCE = "xbox_360_gamer_pictures"
 # theme wallpaper previews
 WALLPAPER_SOURCE = "xbox360-theme-wallpapers-zip"
 
+# Themes / Gamer Pictures: when a download holds no recognisable package, files
+# with these endings are never pushed to the console.
+CATALOG_JUNK_SUFFIXES = (".txt", ".nfo", ".diz", ".sfv", ".md5", ".url", ".htm", ".html", ".ini",
+                         ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".db", ".md", ".pdf")
+
 # files in a source with these endings are never listed as games
 EXCLUDED_EXTENSIONS = (".xml", ".sqlite", ".torrent")
 
@@ -202,6 +207,9 @@ SPOOF = (
     "Chrome/124.0.0.0 Safari/537.36"
 )
 
+# seconds the S3 key check waits for archive.org to answer (both apps)
+ARCHIVE_KEY_CHECK_TIMEOUT = 20
+
 
 # ============================================================================
 # GAME LIST CACHE (archive.org)
@@ -226,7 +234,7 @@ CATALOG_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60   # archive.org themes / gamer pict
 # Defaults for Settings > Downloads (each user can change them there).
 
 # parallel connections per file
-DEFAULT_MAX_SEGMENTS = 128
+DEFAULT_MAX_SEGMENTS = 32
 
 # work chunk size
 DEFAULT_MIN_SEGMENT_MB = 8
@@ -248,6 +256,25 @@ DOWNLOAD_SETTING_RANGES = {
     "max_retries": (1, 15, 1),
     "retry_backoff": (0.5, 5.0, 0.5),
 }
+
+# When a download gets stuck (both apps; not in Settings > Downloads).
+# Near the end of a download, connections with nothing left to fetch help with
+# what is still coming in; these decide when a piece counts as stuck.
+
+# seconds a piece that was receiving data can get nothing before another
+# connection takes over the rest of it (counts as one of its retries)
+DOWNLOAD_TAIL_STALL_SECONDS = 10.0
+
+# seconds a request archive.org has not answered at all may wait before it is
+# handed to another connection (archive.org can take many seconds when busy)
+DOWNLOAD_TAIL_NO_REPLY_SECONDS = 45.0
+
+# seconds a connection may receive nothing before it gives up and retries
+DOWNLOAD_STALL_TIMEOUT = 30
+
+# seconds with no data on any connection before the download stops with
+# "archive.org stopped sending data - try again later"
+DOWNLOAD_NO_DATA_LIMIT = 180.0
 
 
 
@@ -311,6 +338,14 @@ FORCED_CONTENT_SUBPATH = ("Content", "0000000000000000")
 # how deep to look for title ID folders in an extracted game
 # (content sources look 2 levels deeper)
 CONTENT_SCAN_DEPTH = 6
+
+# Content type folders that downloads sometimes ship NEXT TO the game's title ID
+# folder instead of inside it. After extracting they are moved into place:
+#   <game>\4156091D\  +  <game>\000B0000\   ->   <game>\4156091D\000B0000\
+# (the title ID comes from the packages inside). Only add folders that belong
+# straight inside a title ID folder - not 00000001 (saves go under a profile) or
+# 00020000 / 00030000 (gamer pictures / themes are placed by their own code).
+STRAY_CONTENT_TYPE_DIRS = ("000B0000", "00000002")   # title updates, DLC
 
 
 # ============================================================================

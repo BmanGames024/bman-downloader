@@ -84,6 +84,9 @@ from bman_settings import (  # noqa: F401  - settings for the coder, see bman_se
     WALLPAPER_THUMB_DISK_MAX, WALLPAPER_THUMB_MEMORY_MAX, DEFAULT_ACCENT, ACCENT_PRESETS,
     LOG_FILES_TO_KEEP, UI_PUMP_MS, UI_PUMP_BUDGET, UI_PENDING_CAP, THEME_SOURCE,
     GAMERPIC_SOURCE, DOWNLOAD_SETTING_RANGES, NAME_FIXES,
+    ARCHIVE_KEY_CHECK_TIMEOUT, STRAY_CONTENT_TYPE_DIRS, CATALOG_JUNK_SUFFIXES,
+    DOWNLOAD_TAIL_STALL_SECONDS, DOWNLOAD_TAIL_NO_REPLY_SECONDS, DOWNLOAD_STALL_TIMEOUT,
+    DOWNLOAD_NO_DATA_LIMIT,
 )
 
 IS_NUITKA = "__compiled__" in globals()
@@ -1672,7 +1675,6 @@ KEYS_OK = "ok"                  # archive.org accepted the keys and said whose a
 KEYS_REJECTED = "rejected"      # archive.org answered and said the keys are not valid
 KEYS_UNREACHABLE = "unreachable"  # no clear answer (no internet, archive.org down, odd reply)
 
-ARCHIVE_KEY_CHECK_TIMEOUT = 20
 
 
 def verify_archive_s3_keys(access: str, secret: str) -> tuple[str, str, str]:
@@ -3601,9 +3603,8 @@ CONTENT_TYPE_DIRS = {
     "000D0000",   # arcade titles
 }
 
-# Content type folders that downloads sometimes ship *next to* the game's title ID
-# folder instead of inside it; these are moved into place automatically.
-STRAY_CONTENT_TYPE_DIRS = ("000B0000", "00000002")
+# STRAY_CONTENT_TYPE_DIRS (folders moved into the title ID folder after extracting)
+# lives in bman_settings.py.
 
 STFS_TITLE_ID_OFFSET = 0x360
 
@@ -4918,9 +4919,8 @@ STFS_CONTENT_GAMERPIC = 0x00020000
 _STFS_DIR_BY_TYPE = {STFS_CONTENT_THEME: THEME_CONTENT_TYPE_DIR,
                      STFS_CONTENT_GAMERPIC: GAMERPIC_CONTENT_TYPE_DIR}
 
-# Never pushed to the console when an archive holds no recognisable package.
-CATALOG_JUNK_SUFFIXES = (".txt", ".nfo", ".diz", ".sfv", ".md5", ".url", ".htm", ".html", ".ini",
-                         ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".db", ".md", ".pdf")
+# CATALOG_JUNK_SUFFIXES (never pushed to the console when an archive holds no
+# recognisable package) lives in bman_settings.py.
 
 # "Name_4D4207D2.zip" or "Name_454108C6_2DCFAD9ABE10638C2480AA78D997D633E592607A.zip"
 _CATALOG_NAME_RE = re.compile(r"^(.*?)[\s_]*_([0-9A-Fa-f]{8})(?:_([0-9A-Fa-f]{40}))?$")
@@ -7786,19 +7786,19 @@ class Downloader:
 
     # End of a download (see _fetch_parallel): connections left without work help out.
     tail_min_piece = 1024 * 1024        # never split a piece into halves smaller than this
-    tail_stall_seconds = 10.0           # a flowing piece with no data for this long is taken over
+    tail_stall_seconds = DOWNLOAD_TAIL_STALL_SECONDS     # bman_settings.py
     tail_hedge_after = 2.5              # a small piece this old ...
     tail_hedge_eta = 4.0                # ... still needing this long is fetched again elsewhere
     # A streamed piece that receives nothing for this long is dropped and asked for again
     # (curl's "Operation too slow ... in the last N seconds"). It was 60: every stuck
     # connection then sat idle for a full minute.
-    range_stall_timeout = 30
+    range_stall_timeout = DOWNLOAD_STALL_TIMEOUT          # bman_settings.py
     # A request archive.org has not answered at all after this long is handed to another
     # connection (normally the request's own timeout ends it before then).
-    tail_no_reply_seconds = 45.0
+    tail_no_reply_seconds = DOWNLOAD_TAIL_NO_REPLY_SECONDS  # bman_settings.py
     # Nothing at all arrived on any connection for this long: archive.org has stopped
     # sending, so the download fails with a message instead of sitting there forever.
-    no_data_limit = 180.0
+    no_data_limit = DOWNLOAD_NO_DATA_LIMIT               # bman_settings.py
 
     max_segments = DEFAULT_MAX_SEGMENTS
     min_bytes_per_segment = DEFAULT_MIN_SEGMENT_MB * 1024 * 1024
