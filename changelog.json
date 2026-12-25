@@ -1,4 +1,7 @@
 {
+  "2.08": [
+    "Fixed some install discs, multi-disc games and DLC discs not being recognised (Call of Duty Advanced Warfare, Kinect Rush, Mafia 2 Directors Cut)"
+  ],
   "2.07": [
     "Hidden Palace builds can now be added to collections - use + Add to Collection on the Hidden Palace tab",
     "Collections and Community Collections have a Hidden Palace filter next to Games",

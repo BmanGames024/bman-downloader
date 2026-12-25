@@ -172,9 +172,17 @@ def is_content_source(identifier: str | None) -> bool:
 _DISC_FILE_SUFFIXES = (".zip", ".rar", ".7z", ".iso")
 
 
+_DISC_KEY_INVISIBLE = re.compile("[\u200b-\u200d\u2060\ufeff]")
+
+
 def _disc_key(name) -> str:
-    """'Grand Theft Auto 5 [RF][DVD1].zip', a path to it, or its folder in extracted -> one key."""
-    base = Path(str(name or "").replace("\\", "/")).name.strip().lower()
+    """'Grand Theft Auto 5 [RF][DVD1].zip', a path to it, or its folder in extracted -> one key.
+
+    Any kind of space counts as one plain space: some archive.org names use a
+    non-breaking one ('Advanced Warfare\xa0[RF][DVD1].rar') that looks the same as
+    the name in bman_settings.py but wouldn't match it."""
+    base = Path(str(name or "").replace("\\", "/")).name
+    base = re.sub(r"\s+", " ", _DISC_KEY_INVISIBLE.sub("", base)).strip().lower()
     for suffix in _DISC_FILE_SUFFIXES:
         if base.endswith(suffix):
             return base[:-len(suffix)].strip()

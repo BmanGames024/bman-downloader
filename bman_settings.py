@@ -16,7 +16,7 @@ The Retro Downloader has its own settings in retro\\bman_core.py.
 # ============================================================================
 # Raise APP_VERSION for every release and set the same number in version.json on GitHub.
 
-APP_VERSION = "2.07"
+APP_VERSION = "2.08"
 
 # What changed in each version (the "What's New" popup) lives in changelog.json, not here.
 # Edit changelog.json in the repo on GitHub: the app downloads it the first time it opens
