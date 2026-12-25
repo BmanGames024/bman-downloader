@@ -1874,6 +1874,7 @@ class CollectionGame:
     source_type: str = "archive"
     allow_iso_conversion: bool = True
     content_source: bool = False
+    url: str | None = None          # where a Hidden Palace build downloads from (unused for archive.org)
 
     @classmethod
     def from_entry(cls, entry) -> "CollectionGame":
@@ -1893,11 +1894,12 @@ class CollectionGame:
             source_type=getattr(entry, "source_type", "archive"),
             allow_iso_conversion=allow_iso,
             content_source=content,
+            url=_entry_download_url(entry),
         )
 
     def to_files(self) -> Files:
         return Files(
-            id=self.name,
+            id=self.url or self.name,
             name=self.name,
             size=self.size,
             date=self.date,
@@ -1918,11 +1920,13 @@ class CollectionGame:
             "source_type": self.source_type,
             "allow_iso_conversion": self.allow_iso_conversion,
             "content_source": self.content_source,
+            **({"url": self.url} if self.url else {}),
         }
 
     def copy(self) -> "CollectionGame":
         return CollectionGame(self.name, self.archive_identifier, self.size, self.date,
-                              self.source_type, self.allow_iso_conversion, self.content_source)
+                              self.source_type, self.allow_iso_conversion, self.content_source,
+                              self.url)
 
     @classmethod
     def from_dict(cls, data: dict) -> "CollectionGame | None":
@@ -1942,17 +1946,34 @@ class CollectionGame:
 
 _COLLECTION_GAME_FIELDS = frozenset(f.name for f in dataclass_fields(CollectionGame))
 
+HIDDEN_PALACE_SOURCE_TYPE = "hiddenpalace"     # same value as bman_hiddenpalace.HP_SOURCE_TYPE
+
+
+def _entry_download_url(entry) -> str | None:
+    """A Hidden Palace build's file link (its Files.id). archive.org items have none:
+    they are found again by name."""
+    if getattr(entry, "source_type", None) != HIDDEN_PALACE_SOURCE_TYPE:
+        return None
+    ident = str(getattr(entry, "id", "") or "")
+    return ident if ident.startswith(("http://", "https://")) else None
+
 
 # What a collection item is. Themes and gamer pictures ("profile pics") come
-# from their own archive.org items (see CATALOGS); everything else is a game.
-ITEM_KINDS = ("games", "themes", "gamerpics")
-ITEM_KIND_LABELS = {"games": "Games", "themes": "Themes", "gamerpics": "Profile Pics"}
-_ITEM_KIND_NOUNS = {"games": ("game", "games"), "themes": ("theme", "themes"),
+# from their own archive.org items (see CATALOGS), Hidden Palace builds from
+# hiddenpalace.org; everything else is a game.
+ITEM_KINDS = ("games", "hiddenpalace", "themes", "gamerpics")
+ITEM_KIND_LABELS = {"games": "Games", "hiddenpalace": "Hidden Palace", "themes": "Themes",
+                    "gamerpics": "Profile Pics"}
+_ITEM_KIND_NOUNS = {"games": ("game", "games"),
+                    "hiddenpalace": ("Hidden Palace build", "Hidden Palace builds"),
+                    "themes": ("theme", "themes"),
                     "gamerpics": ("profile pic pack", "profile pic packs")}
 
 
 def item_kind(item) -> str:
-    """'games', 'themes' or 'gamerpics' for a Files entry or a CollectionGame."""
+    """'games', 'hiddenpalace', 'themes' or 'gamerpics' for a Files entry or a CollectionGame."""
+    if getattr(item, "source_type", None) == HIDDEN_PALACE_SOURCE_TYPE:
+        return "hiddenpalace"
     cat = catalog_for_entry(item)
     return cat.key if cat is not None and cat.key in ITEM_KINDS else "games"
 
@@ -1965,7 +1986,7 @@ def count_item_kinds(items) -> dict:
 
 
 def describe_item_counts(counts: dict, empty: str = "empty") -> str:
-    """{'games': 3, 'themes': 1, 'gamerpics': 0} -> '3 games, 1 theme'."""
+    """{'games': 3, 'hiddenpalace': 0, 'themes': 1, 'gamerpics': 0} -> '3 games, 1 theme'."""
     parts = []
     for kind in ITEM_KINDS:
         n = int(counts.get(kind) or 0)
@@ -1979,7 +2000,7 @@ def item_label(item) -> str:
     """How an item is listed inside a collection."""
     size = format_size(getattr(item, "size", None))
     name = getattr(item, "name", "") or ""
-    if item_kind(item) != "games":
+    if item_kind(item) not in ("games", "hiddenpalace"):
         title_id = catalog_title_id(name)          # tells same-named packs apart
         return f"{catalog_display_name(name)}{f'  [{title_id}]' if title_id else ''}  ({size})"
     source = getattr(item, "archive_identifier", None)
@@ -2039,11 +2060,11 @@ class GameCollection:
         return False
 
     def kind_counts(self) -> dict:
-        """How many games, themes and profile pic packs are in here."""
+        """How many games, Hidden Palace builds, themes and profile pic packs are in here."""
         return count_item_kinds(self.games)
 
     def only(self, kind: str | None) -> "GameCollection":
-        """A copy holding just one kind of item ('games' / 'themes' / 'gamerpics');
+        """A copy holding just one kind of item ('games' / 'hiddenpalace' / 'themes' / 'gamerpics');
         kind None or 'all' keeps everything."""
         copy = self.copy()
         if kind in ITEM_KINDS:
@@ -2296,6 +2317,8 @@ def refresh_games_against_index(collection: GameCollection, index) -> int:
 
     matched = 0
     for game in collection.games:
+        if game.source_type == HIDDEN_PALACE_SOURCE_TYPE:
+            continue                    # a Hidden Palace build: its saved link is what it needs
         entry = lookup.get((game.name or "").lower())
         if entry is None:
             continue
@@ -2558,10 +2581,12 @@ class CommunityEntry:
     # these say how many of them are themes / profile pic packs.
     themes: int = 0
     gamerpics: int = 0
+    hiddenpalace: int = 0
 
     def kind_counts(self) -> dict:
-        themes, pics = max(self.themes, 0), max(self.gamerpics, 0)
-        return {"games": max(self.games - themes - pics, 0), "themes": themes, "gamerpics": pics}
+        themes, pics, hp = max(self.themes, 0), max(self.gamerpics, 0), max(self.hiddenpalace, 0)
+        return {"games": max(self.games - themes - pics - hp, 0), "hiddenpalace": hp,
+                "themes": themes, "gamerpics": pics}
 
     @property
     def path(self) -> str:
@@ -2605,6 +2630,7 @@ class CommunityEntry:
             app_version=str(data.get("app_version") or ""),
             themes=count("themes"),
             gamerpics=count("gamerpics"),
+            hiddenpalace=count("hiddenpalace"),
         )
 
 
@@ -2829,6 +2855,7 @@ def publish_community_collection(collection: GameCollection) -> CommunityEntry:
         app_version=APP_VERSION,
         themes=kinds["themes"],
         gamerpics=kinds["gamerpics"],
+        hiddenpalace=kinds["hiddenpalace"],
     )
 
     def mutate(entries: list) -> list:
@@ -4566,7 +4593,9 @@ def hdd_test_connection(cfg: HddConfig) -> tuple[bool, str]:
     if cfg.mode != HDD_MODE_NORMAL and fatx360 is None:
         return False, f"FATX support is unavailable: {FATX_IMPORT_ERROR}"
 
-    with HDD_LOCK:
+    # HDD_LOCK guards a 360 (FATX) drive's raw disk, and an upload holds it for its whole
+    # copy. A normal drive is an ordinary folder that is safe to check meanwhile.
+    with (contextlib.nullcontext() if cfg.mode == HDD_MODE_NORMAL else HDD_LOCK):
         dev = None
         try:
             dev, vol = hdd_open_volume(cfg, writable=False)

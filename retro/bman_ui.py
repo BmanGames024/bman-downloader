@@ -1961,19 +1961,20 @@ class ArchiveGUI(ctk.CTk):
             log_event(f"Archive support check failed: {exc}")
 
     def _pump_ui_tick(self):
+        # The next tick is booked first. An update that opens a dialog waits inside it
+        # until it closes; booked afterwards, the pump stood still all that time and
+        # nothing that came back from the background showed until the dialog closed.
         try:
-            for _key, (func, args, kwargs) in _drain_ui_pending():
-                try:
-                    func(*args, **kwargs)
-                except tk.TclError:
-                    pass
-                except Exception as exc:
-                    print(f"UI update failed: {exc}")
-        finally:
+            self.after(UI_PUMP_MS, self._pump_ui_tick)
+        except Exception:
+            pass
+        for _key, (func, args, kwargs) in _drain_ui_pending():
             try:
-                self.after(UI_PUMP_MS, self._pump_ui_tick)
-            except Exception:
+                func(*args, **kwargs)
+            except tk.TclError:
                 pass
+            except Exception as exc:
+                print(f"UI update failed: {exc}")
 
     def _drain_log_queue(self):
         chunks = []

@@ -11,6 +11,7 @@ import queue
 import shutil
 import subprocess
 import sys
+import contextlib
 import threading
 import time
 import tkinter as tk
@@ -560,10 +561,26 @@ class HddBrowserDialog(ctk.CTkToplevel):
         self.status_lbl.configure(text=f"Reading {target} ...", text_color=theme.MUTED)
         threading.Thread(target=self._navigate_worker, args=(target,), daemon=True).start()
 
+    def _drive_lock(self):
+        """HDD_LOCK keeps two things from using a 360 (FATX) drive's raw disk at once, and
+        an upload holds it for its whole copy. A normal drive is an ordinary folder that is
+        safe to read while a copy is running, so there the dialog doesn't wait for it."""
+        if self.cfg.mode == HDD_MODE_NORMAL:
+            return contextlib.nullcontext()
+        if not HDD_LOCK.acquire(blocking=False):
+            post_ui(lambda: self.status_lbl.configure(
+                text="Waiting for the hard drive - an upload is writing to it right now. "
+                     "This carries on by itself once that copy is done.",
+                text_color=theme.WARNING))
+            HDD_LOCK.acquire()
+        lock = contextlib.ExitStack()
+        lock.callback(HDD_LOCK.release)
+        return lock
+
     def _navigate_worker(self, target: str):
         dev = None
         try:
-            with HDD_LOCK:
+            with self._drive_lock():
                 dev, vol = hdd_open_volume(self.cfg, writable=False)
                 entries = vol.listdir(target)
                 names = [e.name for e in entries if e.is_dir]
@@ -634,7 +651,7 @@ class HddBrowserDialog(ctk.CTkToplevel):
         def worker():
             dev = None
             try:
-                with HDD_LOCK:
+                with self._drive_lock():
                     dev, vol = hdd_open_volume(self.cfg, writable=True)
                     vol.ensure_dir(hdd_join(target, name))
             except Exception as exc:
@@ -3413,6 +3430,13 @@ class HiddenPalaceTab:
                                           command=self.start_download)
         self.download_btn.pack(side="left")
 
+        self.add_collection_btn = ctk.CTkButton(
+            action_row, text="+ Add to Collection", state="disabled", width=160,
+            fg_color="#7a4bbd", hover_color="#623a99", command=self.add_to_collection,
+        )
+        self.add_collection_btn._accent_locked = True
+        self.add_collection_btn.pack(side="left", padx=(8, 0))
+
         self.page_btn = ctk.CTkButton(
             action_row, text="Open on Hidden Palace", state="disabled", width=170,
             fg_color="transparent", border_width=1, text_color=("black", "white"),
@@ -3420,6 +3444,10 @@ class HiddenPalaceTab:
         )
         self.page_btn._accent_locked = True
         self.page_btn.pack(side="left", padx=(8, 0))
+
+        self.collection_hint_lbl = ctk.CTkLabel(action_row, text="", text_color=theme.SUCCESS,
+                                                font=ctk.CTkFont(size=11))
+        self.collection_hint_lbl.pack(side="left", padx=(10, 0))
 
         self.hint_lbl = ctk.CTkLabel(action_row, text="", text_color=theme.MUTED,
                                      font=ctk.CTkFont(size=11))
@@ -3588,6 +3616,7 @@ class HiddenPalaceTab:
         self._set_info(None)
         self.note_lbl.configure(text="")
         self.download_btn.configure(text="Download Item", state="disabled")
+        self.add_collection_btn.configure(text="+ Add to Collection", state="disabled")
         self.page_btn.configure(state="disabled")
         self._clear_cover()
 
@@ -3601,6 +3630,8 @@ class HiddenPalaceTab:
         self.note_lbl.configure(text="Destination asked once for all")
         self.download_btn.configure(text=f"Download {count:,} Items",
                                     state="disabled" if self._resolving else "normal")
+        self.add_collection_btn.configure(text=f"+ Add {count:,} to Collection",
+                                          state="disabled" if self._resolving else "normal")
         self.page_btn.configure(state="disabled")
         self._clear_cover()
 
@@ -3611,6 +3642,8 @@ class HiddenPalaceTab:
         self.note_lbl.configure(text="Just download - unpacked (ISOs extracted to XEX)")
         self.download_btn.configure(text="Download Item",
                                     state="disabled" if self._resolving else "normal")
+        self.add_collection_btn.configure(text="+ Add to Collection",
+                                          state="disabled" if self._resolving else "normal")
         self.page_btn.configure(state="normal")
 
         page = self.pages.get(game.title)
@@ -3769,17 +3802,29 @@ class HiddenPalaceTab:
             pass
 
     # -- downloading -------------------------------------------------------
-    def start_download(self) -> None:
+    def _picked_games(self) -> list:
         games = list(self.selected)
         if not games:
             primary = self.list.primary_item()
             games = [primary] if primary is not None else []
+        return games
+
+    def _set_busy(self, busy: bool) -> None:
+        self._resolving = busy
+        state = "disabled" if busy or not self.selected else "normal"
+        for button in (self.download_btn, self.add_collection_btn):
+            try:
+                button.configure(state=state)
+            except Exception:
+                pass
+
+    def _resolve(self, games: list, on_ready, busy_text: str) -> None:
+        """Read the builds' pages (once - they are kept) and hand on_ready(entries, without)
+        one Files entry per download file, plus the titles that list no download."""
         if not games or self._resolving:
             return
-        self._resolving = True
-        self.download_btn.configure(state="disabled")
-        self.hint_lbl.configure(text="Getting the download links from Hidden Palace...",
-                                text_color=theme.MUTED)
+        self._set_busy(True)
+        self.hint_lbl.configure(text=busy_text, text_color=theme.MUTED)
         want = [g.title for g in games if g.title not in self.pages]
 
         def worker():
@@ -3788,17 +3833,13 @@ class HiddenPalaceTab:
                 pages = fetch_hp_pages(want) if want else {}
             except Exception as exc:
                 error = exc
-            post_ui(lambda: self._links_ready(games, pages, error))
+            post_ui(lambda: self._resolved(games, pages, error, on_ready))
 
         threading.Thread(target=worker, daemon=True, name="hiddenpalace-links").start()
 
-    def _links_ready(self, games: list, pages: dict, error) -> None:
-        self._resolving = False
+    def _resolved(self, games: list, pages: dict, error, on_ready) -> None:
         self.pages.update(pages or {})
-        try:
-            self.download_btn.configure(state="normal" if self.selected else "disabled")
-        except Exception:
-            pass
+        self._set_busy(False)
         if error is not None:
             log_event(f"Hidden Palace: couldn't get the download links - {error}")
             self._hint(f"Couldn't reach Hidden Palace ({error}) - try again.", error=True)
@@ -3818,7 +3859,29 @@ class HiddenPalaceTab:
             self._hint("No download is listed on Hidden Palace for "
                        + ("this build." if len(games) == 1 else "these builds."), error=True)
             return
+        self._hint(f"{len(without)} build(s) had no download listed (see Logs)." if without else "",
+                   error=bool(without))
+        on_ready(entries, without)
 
+    def start_download(self) -> None:
+        self._resolve(self._picked_games(), self._queue_entries,
+                      "Getting the download links from Hidden Palace...")
+
+    def add_to_collection(self) -> None:
+        """Same as the Library's '+ Add to Collection': the build's download files go in
+        (with their links), so the collection can download them later."""
+        def hint(text: str) -> None:
+            try:
+                self.collection_hint_lbl.configure(text=text)
+                self.after(6000, lambda: self.collection_hint_lbl.configure(text=""))
+            except Exception:
+                pass
+
+        self._resolve(self._picked_games(),
+                      lambda entries, _without: self.app.add_entries_to_collection(entries, hint),
+                      "Getting the build's files from Hidden Palace...")
+
+    def _queue_entries(self, entries: list, without: list) -> None:
         upload_job = None
         kind = self.upload_kind()
         if kind:
@@ -3839,10 +3902,6 @@ class HiddenPalaceTab:
         queued = self.app._queue_entries(entries, "3", upload_job)
         if not queued:
             return
-        if without:
-            self._hint(f"{len(without)} build(s) had no download listed (see Logs).", error=True)
-        else:
-            self._hint("")
         if upload_job:
             how = "uploaded via FTP" if upload_job[0] == "ftp" else "written to the HDD"
             log_event(f"Queued {queued} Hidden Palace file(s), then {how} into {upload_job[1]}.")
@@ -4262,19 +4321,21 @@ class ArchiveGUI(ctk.CTk):
             log_event(f"Archive support check failed: {exc}")
 
     def _pump_ui_tick(self):
+        # The next tick is booked first. An update that opens a dialog (a folder picker,
+        # say) waits inside it until it closes; booked afterwards, the pump stood still
+        # all that time, so the dialog's own background results never arrived and it
+        # sat on "Reading..." for good.
         try:
-            for _key, (func, args, kwargs) in _drain_ui_pending():
-                try:
-                    func(*args, **kwargs)
-                except tk.TclError:
-                    pass
-                except Exception as exc:
-                    print(f"UI update failed: {exc}")
-        finally:
+            self.after(UI_PUMP_MS, self._pump_ui_tick)
+        except Exception:
+            pass
+        for _key, (func, args, kwargs) in _drain_ui_pending():
             try:
-                self.after(UI_PUMP_MS, self._pump_ui_tick)
-            except Exception:
+                func(*args, **kwargs)
+            except tk.TclError:
                 pass
+            except Exception as exc:
+                print(f"UI update failed: {exc}")
 
     def _drain_log_queue(self):
         chunks = []
@@ -6671,8 +6732,13 @@ class ArchiveGUI(ctk.CTk):
             }
         return fonts[kind]
 
-    # ----- item kinds (games / themes / profile pics) in collections ------------
-    KIND_FILTER_CHOICES = ("All", "Games", "Themes", "Profile Pics")
+    # ----- item kinds (games / Hidden Palace / themes / profile pics) in collections
+    KIND_FILTER_CHOICES = ("All", "Games", "Hidden Palace", "Themes", "Profile Pics")
+
+    def _kind_filter_choices(self) -> list:
+        """The Show switch's choices: 'Hidden Palace' only while its tab is turned on."""
+        return [c for c in self.KIND_FILTER_CHOICES
+                if c != ITEM_KIND_LABELS["hiddenpalace"] or hp_tab_enabled()]
 
     @staticmethod
     def _kind_from_choice(choice: str) -> str:
@@ -6683,14 +6749,32 @@ class ArchiveGUI(ctk.CTk):
         return "all"
 
     def _make_kind_filter(self, parent, on_change):
-        """The 'Show: All | Games | Themes | Profile Pics' switch."""
+        """The 'Show: All | Games | Hidden Palace | Themes | Profile Pics' switch."""
         holder = ctk.CTkFrame(parent, fg_color="transparent")
         ctk.CTkLabel(holder, text="Show:", font=ctk.CTkFont(size=12)).pack(side="left", padx=(0, 6))
-        switch = ctk.CTkSegmentedButton(holder, values=list(self.KIND_FILTER_CHOICES),
+        switch = ctk.CTkSegmentedButton(holder, values=self._kind_filter_choices(),
                                         command=on_change)
         switch.set("All")
         switch.pack(side="left")
+        if not hasattr(self, "_kind_switches"):
+            self._kind_switches = []
+        self._kind_switches.append((switch, on_change))
         return holder
+
+    def _refresh_kind_filters(self) -> None:
+        """Add or take away the 'Hidden Palace' choice after its tab is turned on / off."""
+        choices = self._kind_filter_choices()
+        for switch, on_change in getattr(self, "_kind_switches", []):
+            try:
+                current = switch.get()
+                switch.configure(values=choices)
+                if current in choices:
+                    switch.set(current)
+                else:                           # it was showing Hidden Palace: back to All
+                    switch.set("All")
+                    on_change("All")
+            except Exception:
+                pass
 
     def _download_label(self, kind: str) -> str:
         return "Download All" if kind not in ITEM_KINDS else f"Download {ITEM_KIND_LABELS[kind]}"
@@ -6765,8 +6849,9 @@ class ArchiveGUI(ctk.CTk):
                 self._show_list_message(
                     self.collections_scroll, "_collections_message",
                     "No collections yet.\n\n"
-                    "Find a game in Library / Search (or a theme / profile pic pack on the Themes or "
-                    "Gamer Pictures tab), select it, and hit '+ Add to Collection'.",
+                    "Find a game in Library / Search (or a Hidden Palace build, or a theme / profile "
+                    "pic pack on the Themes or Gamer Pictures tab), select it, and hit "
+                    "'+ Add to Collection'.",
                     justify="left", wraplength=640)
                 return
 
@@ -6975,7 +7060,8 @@ class ArchiveGUI(ctk.CTk):
 
         if len(entries) == 1:
             entry = entries[0]
-            shown = entry.name if item_kind(entry) == "games" else catalog_display_name(entry.name)
+            shown = (entry.name if item_kind(entry) in ("games", "hiddenpalace")
+                     else catalog_display_name(entry.name))
             dialog = CollectionPickerDialog(self, shown, game_names=[entry.name])
         else:
             dialog = CollectionPickerDialog(
@@ -8673,6 +8759,12 @@ class ArchiveGUI(ctk.CTk):
         def worker():
             dev = None
             try:
+                if not HDD_LOCK.acquire(blocking=False):
+                    post_ui(lambda: self._set_hdd_status(
+                        f"Waiting for {drive.device_id} - an upload is writing to the drive right "
+                        f"now. This carries on by itself once that copy is done."))
+                    HDD_LOCK.acquire()
+                HDD_LOCK.release()
                 with HDD_LOCK:
                     dev = fatx360.open_disk(drive.device_id, writable=False)
                     security = fatx360.read_security_sector(dev)
@@ -8953,6 +9045,7 @@ class ArchiveGUI(ctk.CTk):
     def on_show_hp_toggle(self):
         on = bool(self.show_hp_var.get())
         set_hp_tab_enabled(on)
+        self._refresh_kind_filters()
         self._apply_hp_tab_visibility()
         log_event("Hidden Palace tab: " + ("shown." if on else "hidden."))
         if not on and getattr(self, "current_tab", "") == "hiddenpalace":

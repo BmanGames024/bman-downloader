@@ -1,4 +1,10 @@
 {
+  "2.07": [
+    "Hidden Palace builds can now be added to collections - use + Add to Collection on the Hidden Palace tab",
+    "Collections and Community Collections have a Hidden Palace filter next to Games",
+    "Collections with Hidden Palace builds can be downloaded, exported and shared like any other collection",
+    "Fixed the hard drive folder picker getting stuck on 'Reading...' (from the Hidden Palace tab, or while a game was uploading)"
+  ],
   "2.06": [
     "Added a Hidden Palace tab for Xbox 360 prototypes from hiddenpalace.org - turn it on in Settings > Hidden Palace",
     "Hidden Palace builds can be downloaded, unpacked and uploaded to FTP / HDD like normal games, and ISO builds are extracted to XEX automatically",
