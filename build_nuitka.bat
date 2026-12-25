@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo Checking files...
-for %%F in (BmanDownloader.py bman_switch.py bman_settings.py bman_core.py bman_ui.py fatx360.py xgd_to_god.py xgd_extract.py xefu_compat_data.py bman_archive.py Bman_Logo.ico retro\__init__.py retro\bman_core.py retro\bman_ui.py retro\sources.json) do (
+for %%F in (BmanDownloader.py bman_switch.py bman_settings.py bman_core.py bman_ui.py fatx360.py xgd_to_god.py xgd_extract.py xefu_compat_data.py bman_archive.py bman_hiddenpalace.py Bman_Logo.ico retro\__init__.py retro\bman_core.py retro\bman_ui.py retro\sources.json) do (
     if not exist "%%F" (
         echo.
         echo MISSING: %%F - it must be in the same folder as build_nuitka.bat
@@ -54,7 +54,7 @@ python -m nuitka ^
     --include-package=customtkinter ^
     --include-package=curl_cffi --include-package-data=curl_cffi ^
     --include-module=bman_archive --include-package=py7zr --include-package=unrar.cffi ^
-    --include-module=bman_switch --include-module=bman_settings --include-module=bman_core --include-module=bman_ui ^
+    --include-module=bman_switch --include-module=bman_settings --include-module=bman_core --include-module=bman_ui --include-module=bman_hiddenpalace ^
     --include-package=retro --include-data-files=retro/sources.json=retro/sources.json ^
     --include-module=fatx360 --include-module=xgd_to_god --include-module=xgd_extract --include-module=xefu_compat_data ^
     --output-dir=dist ^

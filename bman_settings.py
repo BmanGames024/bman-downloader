@@ -16,7 +16,7 @@ The Retro Downloader has its own settings in retro\\bman_core.py.
 # ============================================================================
 # Raise APP_VERSION for every release and set the same number in version.json on GitHub.
 
-APP_VERSION = "2.05"
+APP_VERSION = "2.06"
 
 # What changed in each version (the "What's New" popup) lives in changelog.json, not here.
 # Edit changelog.json in the repo on GitHub: the app downloads it the first time it opens
@@ -276,6 +276,30 @@ DOWNLOAD_STALL_TIMEOUT = 30
 # "archive.org stopped sending data - try again later"
 DOWNLOAD_NO_DATA_LIMIT = 180.0
 
+
+
+# ============================================================================
+# HIDDEN PALACE (Xbox 360 prototypes, hiddenpalace.org)
+# ============================================================================
+# The Hidden Palace tab (shown with Settings > "Show the Hidden Palace tab").
+# Its games are the pages in this wiki category; each page's {{Download}} file
+# is fetched from Hidden Palace's file server.
+
+HIDDEN_PALACE_SITE = "https://hiddenpalace.org"
+HIDDEN_PALACE_API = "https://hiddenpalace.org/w/api.php"
+HIDDEN_PALACE_FILES = "https://files.hiddenpalace.org"
+HIDDEN_PALACE_CATEGORY = "Category:Xbox 360 prototypes"
+
+# the prototype list is kept on disk and refreshed once a week
+# (Settings > Hidden Palace > Refresh Hidden Palace List does it straight away)
+HIDDEN_PALACE_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
+
+# connections per download from Hidden Palace. It is a small, donation-run site,
+# so this stays low whatever "Parallel connections" is set to for archive.org.
+HIDDEN_PALACE_MAX_CONNECTIONS = 4
+
+# seconds to wait for the wiki's API to answer
+HIDDEN_PALACE_API_TIMEOUT = 30
 
 
 # ============================================================================

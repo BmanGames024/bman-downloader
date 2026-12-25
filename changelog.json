@@ -1,4 +1,11 @@
 {
+  "2.06": [
+    "Added a Hidden Palace tab for Xbox 360 prototypes from hiddenpalace.org - turn it on in Settings > Hidden Palace",
+    "Hidden Palace builds can be downloaded, unpacked and uploaded to FTP / HDD like normal games, and ISO builds are extracted to XEX automatically",
+    "Hidden Palace has its own delete after download setting",
+    "The delete downloaded files setting now also deletes the download after a Just Download is unpacked (the unpacked game stays)",
+    "Made the descriptions in Settings shorter and simpler"
+  ],
   "2.05": [
     "Behind-the-scenes cleanup: download timing and folder settings are now kept in one place"
   ],

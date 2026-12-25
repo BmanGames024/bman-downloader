@@ -15,7 +15,7 @@
 
 </div>
 
-Bman Downloader finds Xbox 360 and OG Xbox games on archive.org, downloads them, converts them, and can send them straight to your console.
+Bman Downloader finds Xbox 360 and OG Xbox games on archive.org, plus Xbox 360 prototypes on Hidden Palace, downloads them, converts them, and can send them straight to your console.
 
 ## Install
 
@@ -44,6 +44,7 @@ Bman Downloader finds Xbox 360 and OG Xbox games on archive.org, downloads them,
 - One-click Xefu / HDD compatibility install for OG Xbox games.
 - Collections, so you can share a list of games and your friends can grab them all at once.
 - Retro Downloader, built into the same app, for older consoles like the NES, SNES, N64, PS1, PS2, GameCube, Wii and more.
+- Hidden Palace tab for Xbox 360 prototypes from [hiddenpalace.org](https://hiddenpalace.org/Category:Xbox_360_prototypes). Turn it on in Settings > Hidden Palace, then search, download and upload prototypes like normal games. ISO builds are extracted to XEX for you. Only builds Hidden Palace has a download for can be downloaded.
 
 ## Disclaimer
 This is for making and installing backups of games you own and preserving software on hardware you own. Follow the laws where you live. I don't host any game files. Everything comes from third-party archives.

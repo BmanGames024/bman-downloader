@@ -133,41 +133,33 @@ DOWNLOAD_SETTINGS = (
     DownloadSetting(
         key="max_segments", attr="max_segments",
         label="Parallel connections",
-        help_text=("Connections opened per file, spread round-robin across every data node that "
-                   "serves the item. archive.org throttles per connection AND per node, so with 2-3 "
-                   "nodes in play 24-48 is usually where a gigabit line saturates. Past that you "
-                   "start collecting 429s, which the retry backoff turns into slower downloads."),
+        help_text="Connections per file. Too many can get you rate limited.",
         **_slider("max_segments"), default=DEFAULT_MAX_SEGMENTS,
     ),
     DownloadSetting(
         key="min_segment_mb", attr="min_bytes_per_segment",
         label="Work chunk size",
-        help_text=("The file is cut into chunks of this size and connections pull from a shared "
-                   "queue, so a slow node just takes fewer chunks instead of stalling the whole "
-                   "file. Smaller = smoother balancing, more requests. 4-16 MB is the sweet spot."),
+        help_text="Size of each piece a file is split into. 4-16 MB works best.",
         **_slider("min_segment_mb"), default=DEFAULT_MIN_SEGMENT_MB,
         scale=1024 * 1024, unit=" MB",
     ),
     DownloadSetting(
         key="segment_min_file_mb", attr="segment_min_file_size",
         label="Min file size to split",
-        help_text=("Files smaller than this skip segmenting entirely and use one plain stream. "
-                   "Splitting tiny files costs more in setup than it saves."),
+        help_text="Files smaller than this download in one piece.",
         **_slider("segment_min_file_mb"), default=DEFAULT_SEGMENT_MIN_FILE_MB,
         scale=1024 * 1024, unit=" MB",
     ),
     DownloadSetting(
         key="max_retries", attr="max_retries",
         label="Retries per segment",
-        help_text=("How many times a stalled or rate-limited segment is retried before the whole "
-                   "download is failed. Raise it on a flaky connection."),
+        help_text="How many times a failed piece is retried. Raise it on a bad connection.",
         **_slider("max_retries"), default=DEFAULT_MAX_RETRIES,
     ),
     DownloadSetting(
         key="retry_backoff", attr="retry_backoff_base",
         label="Retry backoff",
-        help_text=("Base seconds for the exponential wait between retries (attempt N waits "
-                   "base x 2^N). Higher is gentler on archive.org and recovers better from 429s."),
+        help_text="How long to wait between retries. Higher is gentler on archive.org.",
         **_slider("retry_backoff"), default=DEFAULT_RETRY_BACKOFF,
         unit="s", decimals=1,
     ),
@@ -1788,6 +1780,38 @@ def _inside(folder: Path, path: Path) -> bool:
         return folder.resolve() in path.resolve().parents
     except OSError:
         return False
+
+
+def delete_download_after_unpack(archive_path: Path) -> bool:
+    """Just Download (no conversion) with "delete the downloaded files" on: once the
+    archive is unpacked into extracted/, the archive in downloads/ is deleted. The
+    unpacked folder is the game now, so it stays. Nothing is deleted unless the
+    archive really was unpacked (an .iso download, or a failed extraction, is kept).
+    Returns True if the archive was deleted."""
+    path = Path(archive_path)
+    if not path.is_file() or not _inside(DOWNLOAD_DIR, path):
+        return False
+    try:
+        is_archive = path.suffix.lower() in RAR_7Z_SUFFIXES or zipfile.is_zipfile(path)
+    except Exception:
+        is_archive = False
+    if not is_archive:
+        return False
+    game_dir = EXTRACT_DIR / path.stem
+    try:
+        if (not game_dir.is_dir() or (game_dir / PROCESSING_MARKER_NAME).exists()
+                or not any(p.name != PROCESSING_MARKER_NAME for p in game_dir.iterdir())):
+            return False
+    except OSError:
+        return False
+    try:
+        _retry_os(path.unlink, tries=8)
+    except OSError as exc:
+        log_event(f"  Could not delete {path} after unpacking it: {exc}")
+        return False
+    log_event(f"  Deleted after unpacking (setting is on): {path} - the unpacked files in "
+              f"{game_dir} are kept.")
+    return True
 
 
 def delete_local_copies(game_name: str, archive_path: Path | None = None) -> bool:

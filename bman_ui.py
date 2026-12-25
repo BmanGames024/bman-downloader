@@ -28,6 +28,7 @@ from bman_core import (
     DEFAULT_FTP_PARALLEL, DEFAULT_FTP_PORT, DEFAULT_FTP_TIMEOUT, DEFAULT_HDD_PARALLEL,
     DOWNLOAD_DIR, clean_incomplete_downloads, display_name,
     DELETE_AFTER_UPLOAD_KEY, delete_after_upload_enabled, delete_local_copies,
+    delete_download_after_unpack,
     VERIFY_DOWNLOADS_KEY, verify_downloads_enabled,
     DOWNLOAD_SETTINGS, DownloadSetting, Downloader, EXTRACT_DIR, FATX_IMPORT_ERROR,
     FTP_STATE, Files, FtpConfig, GameCollection, HDD_COMMON_PATHS, HDD_COMMON_PATHS_NORMAL,
@@ -2532,6 +2533,21 @@ def build_game_rows(parent, labels, button_text: str = "", on_button=None, scrol
                        on_button=handler, grid_row=start // step, scroll=scroll)
 
 
+from bman_settings import HIDDEN_PALACE_CACHE_TTL_SECONDS  # noqa: E402
+from bman_hiddenpalace import (  # noqa: E402 - the Hidden Palace tab (Xbox 360 prototypes)
+    HP_SOURCE_LABEL, HiddenPalaceDownloader, cached_hp_list_info, fetch_hp_pages,
+    hp_delete_enabled, hp_entries_for, hp_extract_isos, hp_fetch_cover, hp_tab_enabled,
+    is_hidden_palace_entry, load_hp_games,
+    search_hp_games, set_hp_delete_enabled, set_hp_tab_enabled,
+)
+
+
+def delete_after_enabled_for(entry) -> bool:
+    """Which delete-after tick applies: Hidden Palace builds use Settings > Hidden Palace's
+    own tick; everything else uses the main "delete downloaded files" tick, unchanged."""
+    if is_hidden_palace_entry(entry):
+        return hp_delete_enabled()
+    return delete_after_upload_enabled()
 from bman_settings import (  # noqa: E402 - Downloads tab sizes, see bman_settings.py
     DOWNLOAD_QUEUE_ROWS, DOWNLOAD_PAGE_SIZE, DOWNLOAD_ROW_SLACK, CATALOG_PAGE_SIZE,
 )
@@ -3293,6 +3309,554 @@ class CatalogTab:
         app.select_tab("downloads")
 
 
+class HiddenPalaceTab:
+    """The Hidden Palace tab: Xbox 360 prototypes from hiddenpalace.org.
+
+    Laid out like Library / Search - search box, details with cover art, the
+    results list, Upload via FTP / Upload to HDD - minus the GOD / XEX, region and
+    DLC choices: a prototype is always unpacked (Just Download), then uploaded if
+    a box is ticked. Downloads go through the normal queue into the normal
+    downloads / extracted folders (see bman_hiddenpalace.py)."""
+
+    COVER_MAX_W = 120               # same cover area as the Library's
+    COVER_MAX_H = 165
+    COVER_EMPTY_COLOR = theme.PLACEHOLDER
+    SETTING_PREFIX = "hiddenpalace"
+
+    def __init__(self, app, parent):
+        self.app = app
+        self.games: list = []           # every prototype in the list
+        self.current_results: list = []
+        self.selected: list = []
+        self.loaded = False
+        self.loading = False
+        self.pages: dict = {}           # title -> HPPage, once read from the wiki
+        self._cover_token = 0
+        self._details_token = 0
+        self._resolving = False
+
+        self.view = ctk.CTkFrame(parent, fg_color="transparent")
+        self.view.grid_rowconfigure(2, weight=1)
+        self.view.grid_columnconfigure(0, weight=1)
+
+        search_row = ctk.CTkFrame(self.view, fg_color="transparent")
+        search_row.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        search_row.grid_columnconfigure(0, weight=1)
+
+        self.search_entry = ctk.CTkEntry(search_row,
+                                         placeholder_text="Search Xbox 360 prototypes from Hidden Palace")
+        self.search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        self.search_entry.bind("<Return>", lambda e: self.perform_search())
+
+        ctk.CTkButton(search_row, text="Search", width=100,
+                      command=self.perform_search).grid(row=0, column=1)
+
+        self.ftp_var = ctk.BooleanVar(value=False)
+        self.ftp_check = ctk.CTkCheckBox(
+            search_row, text="Upload via FTP", variable=self.ftp_var,
+            checkbox_width=18, checkbox_height=18, command=self.on_ftp_toggle,
+        )
+        self.ftp_check.grid(row=0, column=2, padx=(12, 0))
+        self.ftp_check.grid_remove()
+
+        self.hdd_var = ctk.BooleanVar(value=False)
+        self.hdd_check = ctk.CTkCheckBox(
+            search_row, text="Upload to HDD", variable=self.hdd_var,
+            checkbox_width=18, checkbox_height=18, command=self.on_hdd_toggle,
+        )
+        self.hdd_check.grid(row=0, column=3, padx=(12, 0))
+        self.hdd_check.grid_remove()
+
+        # Loading / trouble reaching Hidden Palace (like the Library's archive.org line).
+        self.status_lbl = ctk.CTkLabel(search_row, text="", anchor="w", justify="left",
+                                       text_color=theme.MUTED, font=ctk.CTkFont(size=12))
+        self.status_lbl.grid(row=1, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        self.status_lbl.grid_remove()
+
+        self.details_frame = ctk.CTkFrame(self.view, height=140)
+        self.details_frame.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        self.details_frame.grid_columnconfigure(1, weight=1)
+
+        self.cover_label = ctk.CTkLabel(self.details_frame, text="No Cover",
+                                        width=self.COVER_MAX_W, height=self.COVER_MAX_H,
+                                        fg_color=self.COVER_EMPTY_COLOR)
+        self.cover_label.grid(row=0, column=0, rowspan=4, padx=10, pady=10)
+
+        self.title_lbl = ctk.CTkLabel(self.details_frame, text="Select an item to view details",
+                                      font=ctk.CTkFont(size=16, weight="bold"))
+        self.title_lbl.grid(row=0, column=1, sticky="w", padx=10, pady=(10, 0))
+
+        meta_box = ctk.CTkFrame(self.details_frame, fg_color="transparent")
+        meta_box.grid(row=1, column=1, sticky="w", padx=10, pady=(0, 10))
+        self.meta_lbl = ctk.CTkLabel(meta_box, text="", font=ctk.CTkFont(size=12),
+                                     anchor="w", justify="left")
+        self.meta_lbl.pack(anchor="w")
+        # The build's details from its Hidden Palace page (origin, lot, the file to download).
+        self.info_lbl = ctk.CTkLabel(meta_box, text="", anchor="w", justify="left", wraplength=640,
+                                     font=ctk.CTkFont(size=12), text_color=theme.MUTED)
+        self._info_shown = False
+
+        self.action_sub = ctk.CTkFrame(self.details_frame, fg_color="transparent", width=1, height=1)
+        self.action_sub.grid(row=2, column=1, sticky="w", padx=10)
+        try:
+            row_scale = ctk.ScalingTracker.get_widget_scaling(self.details_frame)
+        except Exception:
+            row_scale = 1.0
+        self.details_frame.grid_rowconfigure(2, minsize=round(28 * row_scale))
+        self.note_lbl = ctk.CTkLabel(self.action_sub, text="", text_color=theme.SUCCESS)
+        self.note_lbl.pack(side="left", padx=5)
+
+        action_row = ctk.CTkFrame(self.details_frame, fg_color="transparent")
+        action_row.grid(row=3, column=1, sticky="w", padx=10, pady=(5, 10))
+
+        self.download_btn = ctk.CTkButton(action_row, text="Download Item", state="disabled",
+                                          command=self.start_download)
+        self.download_btn.pack(side="left")
+
+        self.page_btn = ctk.CTkButton(
+            action_row, text="Open on Hidden Palace", state="disabled", width=170,
+            fg_color="transparent", border_width=1, text_color=("black", "white"),
+            command=self.open_page,
+        )
+        self.page_btn._accent_locked = True
+        self.page_btn.pack(side="left", padx=(8, 0))
+
+        self.hint_lbl = ctk.CTkLabel(action_row, text="", text_color=theme.MUTED,
+                                     font=ctk.CTkFont(size=11))
+        self.hint_lbl.pack(side="left", padx=(10, 0))
+
+        self.list = VirtualResultsList(
+            self.view, label_text="Search Results",
+            on_selection_change=self._on_selection,
+            on_activate=lambda entry: self.start_download(),
+        )
+        self.list.grid(row=2, column=0, sticky="nsew")
+        self.list.set_items([], empty_text="Loading the Hidden Palace list...")
+
+    # -- loading -----------------------------------------------------------
+    def load_if_cached(self) -> None:
+        """Fill the list ahead of time, but only from a fresh copy on disk (no download)."""
+        if self.loaded or self.loading:
+            return
+        count, fetched = cached_hp_list_info()
+        if not count or fetched is None or time.time() - fetched > HIDDEN_PALACE_CACHE_TTL_SECONDS:
+            return
+        self.load(force=False)
+
+    def open(self) -> None:
+        if not self.loaded and not self.loading:
+            self.load(force=False)
+        try:
+            self.search_entry.focus_set()
+        except Exception:
+            pass
+
+    def load(self, force: bool = False, done=None, strict: bool = False) -> None:
+        """strict: a refresh that can't reach Hidden Palace reports it (the Settings
+        button), instead of quietly keeping the saved list (opening the tab)."""
+        if done is not None:
+            self._waiting_done = getattr(self, "_waiting_done", []) + [done]
+        if self.loading:
+            return
+        self.loading = True
+        self._set_status("Loading the Xbox 360 prototype list from Hidden Palace...")
+
+        def worker():
+            games, error = None, None
+            try:
+                games = load_hp_games(force=force, strict=strict)
+            except Exception as exc:
+                error = exc
+            post_ui(lambda: self._loaded(games, error))
+
+        threading.Thread(target=worker, daemon=True, name="hiddenpalace-index").start()
+
+    def _loaded(self, games, error) -> None:
+        self.loading = False
+        waiting, self._waiting_done = getattr(self, "_waiting_done", []), []
+        if error is not None:
+            log_event(f"Hidden Palace: {error}")
+            self._set_status(f"{error} - it will try again next time you open this tab, or use "
+                             f"Settings > Hidden Palace > Refresh Hidden Palace List.", error=True)
+            if not self.games:
+                self.list.set_items([], empty_text="The Hidden Palace list couldn't be loaded.")
+        else:
+            self.loaded = True
+            self.games = list(games or [])
+            self._set_status("")
+            try:        # keep Settings > Hidden Palace's count in step
+                lbl = getattr(self.app, "refresh_hp_lbl", None)
+                if lbl is not None and not waiting:
+                    lbl.configure(text=f"{len(self.games):,} prototypes in the list.", text_color=theme.MUTED)
+            except Exception:
+                pass
+            if self.search_entry.get().strip() or self.current_results:
+                self.perform_search()
+            else:
+                self.list.set_items([], empty_text=(
+                    f"{len(self.games):,} Xbox 360 prototypes from Hidden Palace. Search for a game, "
+                    f"or press Search with the box empty to list them all."))
+        for done in waiting:
+            try:
+                done(error, len(self.games))
+            except Exception:
+                pass
+
+    def _set_status(self, text: str, error: bool = False) -> None:
+        try:
+            if not text:
+                self.status_lbl.grid_remove()
+                return
+            self.status_lbl.configure(text=text, text_color=("#B35900", "#FFB347") if error else theme.MUTED)
+            self.status_lbl.grid()
+        except Exception:
+            pass
+
+    # -- searching ---------------------------------------------------------
+    def perform_search(self) -> None:
+        if not self.loaded:
+            if not self.loading:
+                self.load(force=False)
+            return
+        query = self.search_entry.get().strip()
+        self.current_results = search_hp_games(self.games, query)
+        labels = [f"[{HP_SOURCE_LABEL}] {game.title}" for game in self.current_results]
+        self.list.set_items(self.current_results, labels, empty_text="No matching items found.")
+        self._prefetch_covers(self.current_results[:COVER_PREFETCH_COUNT])
+        try:
+            self.list.scroll_to_top()
+        except Exception:
+            pass
+
+    def _cover_hints(self, game) -> tuple[list, list]:
+        """(download file names, title IDs) from the build's page, once it has been read."""
+        page = self.pages.get(game.title)
+        if page is None:
+            return [], []
+        return list(page.files), list(getattr(page, "title_ids", []) or [])
+
+    def _prefetch_covers(self, games, replace: bool = True) -> None:
+        """Warm the covers of the first results in the background (stricter Hidden Palace
+        matching, same cover download and disk cache as the Library)."""
+        if replace:
+            self._prefetch_gen = getattr(self, "_prefetch_gen", 0) + 1
+        gen = getattr(self, "_prefetch_gen", 0)
+        jobs = [(g.game, *self._cover_hints(g)) for g in games]
+
+        def work():
+            for name, files, tids in jobs:
+                if gen != getattr(self, "_prefetch_gen", 0):
+                    return                              # a newer search took over
+                try:
+                    hp_fetch_cover(name, files, tids)
+                except Exception:
+                    pass
+
+        threading.Thread(target=work, daemon=True, name="hiddenpalace-covers").start()
+
+    # -- selection / details -----------------------------------------------
+    def _on_selection(self, entries: list, primary) -> None:
+        self.selected = [e for e in entries if e is not None]
+        if not self.selected:
+            self._show_no_selection()
+        elif len(self.selected) == 1:
+            self._show_game(self.selected[0])
+            try:
+                at = self.current_results.index(self.selected[0])
+                self._prefetch_covers(self.current_results[at + 1:at + 6], replace=False)
+            except ValueError:
+                pass
+        else:
+            self._show_multi(self.selected)
+
+    def _set_info(self, text: str | None, color=None) -> None:
+        if not text:
+            if self._info_shown:
+                self.info_lbl.pack_forget()
+                self._info_shown = False
+            return
+        self.info_lbl.configure(text=text, text_color=color or theme.MUTED)
+        if not self._info_shown:
+            self.info_lbl.pack(anchor="w", pady=(2, 0))
+            self._info_shown = True
+
+    def _show_no_selection(self) -> None:
+        self._cover_token += 1
+        self._details_token += 1
+        self.title_lbl.configure(text="Select an item to view details")
+        self.meta_lbl.configure(text="")
+        self._set_info(None)
+        self.note_lbl.configure(text="")
+        self.download_btn.configure(text="Download Item", state="disabled")
+        self.page_btn.configure(state="disabled")
+        self._clear_cover()
+
+    def _show_multi(self, games: list) -> None:
+        self._cover_token += 1
+        self._details_token += 1
+        count = len(games)
+        self.title_lbl.configure(text=f"{count:,} items selected")
+        self.meta_lbl.configure(text=f"Source: {HP_SOURCE_LABEL}")
+        self._set_info(None)
+        self.note_lbl.configure(text="Destination asked once for all")
+        self.download_btn.configure(text=f"Download {count:,} Items",
+                                    state="disabled" if self._resolving else "normal")
+        self.page_btn.configure(state="disabled")
+        self._clear_cover()
+
+    def _show_game(self, game) -> None:
+        self.title_lbl.configure(text=game.title)
+        self.meta_lbl.configure(text=f"Source: {HP_SOURCE_LABEL} | Game: {game.game}"
+                                     + (f" | Build: {game.build}" if game.build else ""))
+        self.note_lbl.configure(text="Just download - unpacked (ISOs extracted to XEX)")
+        self.download_btn.configure(text="Download Item",
+                                    state="disabled" if self._resolving else "normal")
+        self.page_btn.configure(state="normal")
+
+        page = self.pages.get(game.title)
+        if page is not None:
+            self._show_page_details(page)
+        else:
+            self._set_info("Reading the build's page on Hidden Palace...")
+            self._details_token += 1
+            token = self._details_token
+
+            def worker(title=game.title):
+                pages, error = {}, None
+                try:
+                    pages = fetch_hp_pages([title])
+                except Exception as exc:
+                    error = exc
+                post_ui(lambda: self._details_loaded(token, title, pages, error))
+
+            threading.Thread(target=worker, daemon=True, name="hiddenpalace-page").start()
+
+        self._start_cover(game)
+
+    def _start_cover(self, game) -> None:
+        self._cover_token += 1
+        token = self._cover_token
+        files, tids = self._cover_hints(game)
+        threading.Thread(target=self._fetch_cover, args=(game.game, files, tids, token),
+                         daemon=True).start()
+
+    def _details_loaded(self, token: int, title: str, pages: dict, error) -> None:
+        self.pages.update(pages or {})
+        if token != self._details_token:
+            return
+        if error is not None:
+            self._set_info(f"Couldn't read this build's page on Hidden Palace ({error}).", theme.WARNING)
+            return
+        page = self.pages.get(title)
+        if page is not None:
+            self._show_page_details(page)
+            # The page's download names and title IDs can find a cover the game name alone
+            # couldn't ("Minecraft: Legacy Console Edition" -> "Minecraft - Xbox 360 Edition").
+            if (page.files or getattr(page, "title_ids", None)) and len(self.selected) == 1 \
+                    and self.selected[0].title == title:
+                self._start_cover(self.selected[0])
+
+    def _show_page_details(self, page) -> None:
+        fields = page.fields
+        bits = []
+        for key, label in (("builddate", "Build date"), ("buildname", "Build"), ("status", "Dump"),
+                           ("origin_type", "Origin"), ("origin_lot", "Lot"), ("genre", "Genre"),
+                           ("release_date", "Released")):
+            value = fields.get(key)
+            if value:
+                bits.append(f"{label}: {value}")
+        lines = [" | ".join(bits)] if bits else []
+        if page.missing:
+            self._set_info("This page isn't on Hidden Palace any more - refresh the list in Settings.",
+                           theme.WARNING)
+            return
+        if page.files:
+            lines.append("Download: " + ", ".join(page.files))
+            self._set_info("\n".join(lines))
+        else:
+            lines.append("No download is listed on this build's page.")
+            self._set_info("\n".join(lines), theme.WARNING)
+
+    # -- cover art (same source and matching as the Library) ---------------
+    def _clear_cover(self, text: str = "No Cover") -> None:
+        if getattr(self.cover_label, "image", None) is None and self.cover_label.cget("text") == text:
+            return
+        self.cover_label.configure(image="", text=text, width=self.COVER_MAX_W,
+                                   height=self.COVER_MAX_H, fg_color=self.COVER_EMPTY_COLOR)
+        self.cover_label.image = None
+
+    def _set_cover_image(self, data: bytes) -> None:
+        try:
+            picture = Image.open(io.BytesIO(data))
+            picture.load()
+            picture = picture.convert("RGB")
+            w, h = picture.size
+            scale = min(self.COVER_MAX_W / w, self.COVER_MAX_H / h)
+            size = (max(1, round(w * scale)), max(1, round(h * scale)))
+            ctk_img = ctk.CTkImage(light_image=picture, dark_image=picture, size=size)
+        except Exception:
+            self._clear_cover()
+            return
+        self.cover_label.configure(image=ctk_img, text="", width=size[0], height=size[1],
+                                   fg_color="transparent")
+        self.cover_label.image = ctk_img
+
+    def _fetch_cover(self, name: str, files: list, title_ids: list, token: int) -> None:
+        data = None
+        try:
+            data = hp_fetch_cover(name, files, title_ids)
+        except Exception as exc:
+            log_event(f"Cover art lookup failed for {name}: {exc}")
+
+        def show():
+            if token != self._cover_token:
+                return
+            if data:
+                self._set_cover_image(data)
+            else:
+                self._clear_cover("Covers offline" if covers_offline() else "No Cover")
+        post_ui(show)
+
+    def open_page(self) -> None:
+        if len(self.selected) == 1:
+            webbrowser.open(self.selected[0].url())
+
+    # -- uploads (same boxes as the Library, remembered separately) ---------
+    def upload_kind(self) -> str | None:
+        if self.app.ftp_online and self.ftp_var.get():
+            return "ftp"
+        if self.app.hdd_online and self.hdd_var.get():
+            return "hdd"
+        return None
+
+    def _save_toggle(self, which: str, on: bool) -> None:
+        data = load_settings()
+        other = "hdd" if which == "ftp" else "ftp"
+        data[f"{self.SETTING_PREFIX}_{which}_upload_default"] = on
+        if on:
+            (self.hdd_var if which == "ftp" else self.ftp_var).set(False)
+            data[f"{self.SETTING_PREFIX}_{other}_upload_default"] = False
+        save_settings(data)
+
+    def on_ftp_toggle(self) -> None:
+        self._save_toggle("ftp", bool(self.ftp_var.get()))
+
+    def on_hdd_toggle(self) -> None:
+        self._save_toggle("hdd", bool(self.hdd_var.get()))
+
+    def sync_upload_checks(self) -> None:
+        """Show the upload boxes only while FTP / the HDD is there, like the Library's."""
+        try:
+            saved = load_settings()
+            prefix = self.SETTING_PREFIX
+            if self.app.ftp_online:
+                self.ftp_check.grid()
+                if (not self.ftp_var.get() and not self.hdd_var.get()
+                        and saved.get(f"{prefix}_ftp_upload_default")):
+                    self.ftp_var.set(True)
+            else:
+                self.ftp_var.set(False)
+                self.ftp_check.grid_remove()
+            if self.app.hdd_online:
+                self.hdd_check.grid()
+                if (not self.hdd_var.get() and not self.ftp_var.get()
+                        and saved.get(f"{prefix}_hdd_upload_default")):
+                    self.hdd_var.set(True)
+            else:
+                self.hdd_var.set(False)
+                self.hdd_check.grid_remove()
+        except Exception:
+            pass
+
+    # -- downloading -------------------------------------------------------
+    def start_download(self) -> None:
+        games = list(self.selected)
+        if not games:
+            primary = self.list.primary_item()
+            games = [primary] if primary is not None else []
+        if not games or self._resolving:
+            return
+        self._resolving = True
+        self.download_btn.configure(state="disabled")
+        self.hint_lbl.configure(text="Getting the download links from Hidden Palace...",
+                                text_color=theme.MUTED)
+        want = [g.title for g in games if g.title not in self.pages]
+
+        def worker():
+            pages, error = {}, None
+            try:
+                pages = fetch_hp_pages(want) if want else {}
+            except Exception as exc:
+                error = exc
+            post_ui(lambda: self._links_ready(games, pages, error))
+
+        threading.Thread(target=worker, daemon=True, name="hiddenpalace-links").start()
+
+    def _links_ready(self, games: list, pages: dict, error) -> None:
+        self._resolving = False
+        self.pages.update(pages or {})
+        try:
+            self.download_btn.configure(state="normal" if self.selected else "disabled")
+        except Exception:
+            pass
+        if error is not None:
+            log_event(f"Hidden Palace: couldn't get the download links - {error}")
+            self._hint(f"Couldn't reach Hidden Palace ({error}) - try again.", error=True)
+            return
+
+        entries, without = [], []
+        for game in games:
+            page = self.pages.get(game.title)
+            found = hp_entries_for(page) if page is not None and not page.missing else []
+            if found:
+                entries.extend(found)
+            else:
+                without.append(game.title)
+        for title in without:
+            log_event(f"Hidden Palace: no download is listed on the page for {title}.")
+        if not entries:
+            self._hint("No download is listed on Hidden Palace for "
+                       + ("this build." if len(games) == 1 else "these builds."), error=True)
+            return
+
+        upload_job = None
+        kind = self.upload_kind()
+        if kind:
+            what = "the extracted files"
+            first = entries[0].name if len(entries) == 1 else f"{len(entries)} files from Hidden Palace"
+            if kind == "ftp":
+                destination = self.app.require_ftp_destination(
+                    subtitle=(f"{first}\n\nAfter downloading, {what} will be uploaded into the "
+                              f"folder you pick on {self.app.ftp_config.host}."))
+            else:
+                destination = self.app.require_hdd_destination(
+                    subtitle=(f"{first}\n\nAfter downloading, {what} will be written into the "
+                              f"folder you pick on {self.app.hdd_config.label}."))
+            if not destination:
+                return
+            upload_job = (kind, destination)
+
+        queued = self.app._queue_entries(entries, "3", upload_job)
+        if not queued:
+            return
+        if without:
+            self._hint(f"{len(without)} build(s) had no download listed (see Logs).", error=True)
+        else:
+            self._hint("")
+        if upload_job:
+            how = "uploaded via FTP" if upload_job[0] == "ftp" else "written to the HDD"
+            log_event(f"Queued {queued} Hidden Palace file(s), then {how} into {upload_job[1]}.")
+        else:
+            log_event(f"Queued {queued} Hidden Palace file(s) for download.")
+        self.app.select_tab("downloads")
+
+    def _hint(self, text: str, error: bool = False) -> None:
+        try:
+            self.hint_lbl.configure(text=text, text_color=theme.WARNING if error else theme.MUTED)
+        except Exception:
+            pass
+
+
 class ArchiveGUI(ctk.CTk):
     def report_callback_exception(self, exc_type, exc, tb):
         # Errors in button clicks / timers: log them (Logs tab + log file) instead of losing them.
@@ -3382,7 +3946,7 @@ class ArchiveGUI(ctk.CTk):
 
         self.sidebar_frame = ctk.CTkFrame(self, width=200, corner_radius=0)
         self.sidebar_frame.grid(row=0, column=0, sticky="nsew")
-        self.sidebar_frame.grid_rowconfigure(11, weight=1)
+        self.sidebar_frame.grid_rowconfigure(12, weight=1)
 
         self.logo_label = ctk.CTkLabel(self.sidebar_frame, text="Bman Downloader", font=ctk.CTkFont(size=18, weight="bold"))
         self.logo_label.grid(row=0, column=0, padx=20, pady=(20, 10))
@@ -3390,34 +3954,39 @@ class ArchiveGUI(ctk.CTk):
         self.sidebar_btn_library = ctk.CTkButton(self.sidebar_frame, text="Library / Search", command=lambda: self.select_tab("library"))
         self.sidebar_btn_library.grid(row=1, column=0, padx=20, pady=10)
 
+        # Shown or hidden by Settings > "Show the Hidden Palace tab" (_apply_hp_tab_visibility).
+        self.sidebar_btn_hiddenpalace = ctk.CTkButton(self.sidebar_frame, text="Hidden Palace",
+                                                      command=lambda: self.select_tab("hiddenpalace"))
+        self.sidebar_btn_hiddenpalace.grid(row=2, column=0, padx=20, pady=10)
+
         self.sidebar_btn_themes = ctk.CTkButton(self.sidebar_frame, text="Themes", command=lambda: self.select_tab("themes"))
-        self.sidebar_btn_themes.grid(row=2, column=0, padx=20, pady=10)
+        self.sidebar_btn_themes.grid(row=3, column=0, padx=20, pady=10)
 
         self.sidebar_btn_gamerpics = ctk.CTkButton(self.sidebar_frame, text="Gamer Pictures", command=lambda: self.select_tab("gamerpics"))
-        self.sidebar_btn_gamerpics.grid(row=3, column=0, padx=20, pady=10)
+        self.sidebar_btn_gamerpics.grid(row=4, column=0, padx=20, pady=10)
 
         self.sidebar_btn_downloads = ctk.CTkButton(self.sidebar_frame, text="Downloads", command=lambda: self.select_tab("downloads"))
-        self.sidebar_btn_downloads.grid(row=4, column=0, padx=20, pady=10)
+        self.sidebar_btn_downloads.grid(row=5, column=0, padx=20, pady=10)
 
         self.sidebar_btn_collections = ctk.CTkButton(self.sidebar_frame, text="Collections", command=lambda: self.select_tab("collections"))
-        self.sidebar_btn_collections.grid(row=5, column=0, padx=20, pady=10)
+        self.sidebar_btn_collections.grid(row=6, column=0, padx=20, pady=10)
 
         self.sidebar_btn_community = ctk.CTkButton(self.sidebar_frame, text="Community Collections",
                                                    command=lambda: self.select_tab("community"))
-        self.sidebar_btn_community.grid(row=6, column=0, padx=20, pady=10)
+        self.sidebar_btn_community.grid(row=7, column=0, padx=20, pady=10)
 
         self.sidebar_btn_logs = ctk.CTkButton(self.sidebar_frame, text="Logs", command=lambda: self.select_tab("logs"))
-        self.sidebar_btn_logs.grid(row=7, column=0, padx=20, pady=10)
+        self.sidebar_btn_logs.grid(row=8, column=0, padx=20, pady=10)
 
         self.sidebar_btn_settings = ctk.CTkButton(self.sidebar_frame, text="Settings", command=lambda: self.select_tab("settings"))
-        self.sidebar_btn_settings.grid(row=8, column=0, padx=20, pady=10)
+        self.sidebar_btn_settings.grid(row=9, column=0, padx=20, pady=10)
 
-        self._setup_app_switch_button(row=9, target="retro", text="Retro Downloader")
+        self._setup_app_switch_button(row=10, target="retro", text="Retro Downloader")
 
         self._bulk_running = False
         self._stop_for_switch = False     # set when the user switches apps mid-work
         self.bulk_frame = ctk.CTkFrame(self.sidebar_frame, fg_color="transparent")
-        self.bulk_frame.grid(row=10, column=0, padx=20, pady=(10, 0), sticky="ew")
+        self.bulk_frame.grid(row=11, column=0, padx=20, pady=(10, 0), sticky="ew")
 
         ctk.CTkLabel(self.bulk_frame, text="Bulk Actions", font=ctk.CTkFont(size=12, weight="bold"),
                      text_color=theme.MUTED).pack(anchor="w", pady=(0, 4))
@@ -3454,18 +4023,19 @@ class ArchiveGUI(ctk.CTk):
             self.sidebar_frame, text="Update Available!", fg_color="#2b8a3e",
             hover_color="#236c31", command=self.open_update_settings,
         )
-        self.update_banner_btn.grid(row=12, column=0, padx=20, pady=(10, 20))
+        self.update_banner_btn.grid(row=13, column=0, padx=20, pady=(10, 20))
         self.update_banner_btn.grid_remove()
 
         # Version number, bottom left
         self.version_lbl = ctk.CTkLabel(self.sidebar_frame, text=f"v{APP_VERSION}",
                                         text_color=theme.FAINT, font=ctk.CTkFont(size=11), anchor="w")
-        self.version_lbl.grid(row=13, column=0, padx=(21, 12), pady=(0, 12), sticky="w")
+        self.version_lbl.grid(row=14, column=0, padx=(21, 12), pady=(0, 12), sticky="w")
         self.update_banner_btn.grid(pady=(10, 8))
         self.update_banner_btn.grid_remove()
 
         self._sidebar = theme.Sidebar(ctk, self.sidebar_frame, {
             "library": self.sidebar_btn_library,
+            "hiddenpalace": self.sidebar_btn_hiddenpalace,
             "themes": self.sidebar_btn_themes,
             "gamerpics": self.sidebar_btn_gamerpics,
             "downloads": self.sidebar_btn_downloads,
@@ -3475,6 +4045,7 @@ class ArchiveGUI(ctk.CTk):
             "settings": self.sidebar_btn_settings,
         }, switch_btn=getattr(self, "app_switch_btn", None),
             extras=(self.bulk_frame, self.update_banner_btn), logo=self.logo_label)
+        self._apply_hp_tab_visibility()
 
         self.content_frame = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
         self.content_frame.grid(row=0, column=1, sticky="nsew", padx=20, pady=20)
@@ -3490,6 +4061,7 @@ class ArchiveGUI(ctk.CTk):
                                          else "wallpapers" if cat is THEME_CATALOG else None))
             for cat in CATALOGS
         }
+        self.hp_tab = HiddenPalaceTab(self, self.content_frame)
         self.setup_downloads_view()
         self.setup_collections_view()
         self.setup_community_view()
@@ -3918,6 +4490,7 @@ class ArchiveGUI(ctk.CTk):
                      "collections": self.collections_view, "community": self.community_view,
                      "logs": self.logs_view, "settings": self.settings_view}
             pages.update({key: tab.view for key, tab in self.catalog_tabs.items()})
+            pages["hiddenpalace"] = self.hp_tab.view
             self._pages = theme.PageStack(
                 self, pages, idle_check=lambda: time.monotonic() - self._last_input > 0.8)
         return self._pages
@@ -3930,6 +4503,8 @@ class ArchiveGUI(ctk.CTk):
             if opening:
                 return tab.open
             return tab.load_if_cached
+        if name == "hiddenpalace":
+            return self.hp_tab.open if opening else self.hp_tab.load_if_cached
         if name == "downloads":
             return self.refresh_downloaded_items
         if name == "collections":
@@ -3943,17 +4518,21 @@ class ArchiveGUI(ctk.CTk):
     def _warm_pages(self) -> None:
         """Draw every page ahead of time (while the app is idle), so switching is instant."""
         order = ["downloads", "collections", "settings", "community", "logs",
-                 *self.catalog_tabs.keys(), "library"]
+                 *self.catalog_tabs.keys(), *(["hiddenpalace"] if hp_tab_enabled() else []),
+                 "library"]
         self._page_stack().warm_up(order, prepare_for=lambda n: self._page_prepare(n, opening=False))
 
     def _on_select_all_key(self, event=None):
         tab = getattr(self, "current_tab", "")
-        if tab != "library" and tab not in self.catalog_tabs:
+        if tab != "library" and tab != "hiddenpalace" and tab not in self.catalog_tabs:
             return None
         widget = getattr(event, "widget", None)
         if isinstance(widget, (tk.Entry, tk.Text)):
             return None
         try:
+            if tab == "hiddenpalace":
+                self.hp_tab.list.select_all()
+                return "break"
             (self.catalog_tabs[tab].list if tab in self.catalog_tabs else self.results_list).select_all()
         except Exception:
             return None
@@ -4258,6 +4837,8 @@ class ArchiveGUI(ctk.CTk):
 
         for catalog_tab in getattr(self, "catalog_tabs", {}).values():
             catalog_tab.sync_upload_checks()
+        if getattr(self, "hp_tab", None) is not None:
+            self.hp_tab.sync_upload_checks()
         self._refresh_bulk_buttons()
 
         try:
@@ -4380,6 +4961,8 @@ class ArchiveGUI(ctk.CTk):
 
         for catalog_tab in getattr(self, "catalog_tabs", {}).values():
             catalog_tab.sync_upload_checks()
+        if getattr(self, "hp_tab", None) is not None:
+            self.hp_tab.sync_upload_checks()
         self._refresh_bulk_buttons()
 
         try:
@@ -5292,7 +5875,13 @@ class ArchiveGUI(ctk.CTk):
                     text = f"{received / (1024**2):.1f} MB | {speed:.2f} MB/s"
                 post_ui_latest(dl_slot, lambda p=pct, t=text: dl_item.update_progress(p, t))
 
-            dest = self.downloader.fetch(entry, DOWNLOAD_DIR, progress_callback=prog_cb, cancel_event=cancel_event)
+            downloader = self.downloader
+            if is_hidden_palace_entry(entry):
+                # Same engine (HiddenPalaceDownloader is a Downloader), pointed at Hidden Palace.
+                if getattr(self, "_hp_downloader", None) is None:
+                    self._hp_downloader = HiddenPalaceDownloader(self.index)
+                downloader = self._hp_downloader
+            dest = downloader.fetch(entry, DOWNLOAD_DIR, progress_callback=prog_cb, cancel_event=cancel_event)
 
             if cancel_event.is_set():
                 post_ui(lambda d=dl_item: d.update_status("Cancelled"))
@@ -5357,6 +5946,14 @@ class ArchiveGUI(ctk.CTk):
 
             log_event(f"Processing {Path(dest).name} (mode {conv_mode})...")
             success = handle_post_download(dest, entry, conversion_mode=conv_mode, progress_callback=process_cb)
+            iso_note = ""
+            if success and is_hidden_palace_entry(entry) and not cancel_event.is_set():
+                # Hidden Palace only: a build that unpacked to just an ISO gets the ISO extracted.
+                result = hp_extract_isos(dest, process_cb)
+                if result == "ok":
+                    iso_note = " (ISO extracted)"
+                elif result == "failed":
+                    iso_note = " (ISO couldn't be extracted - see Logs)"
             if success:
                 log_event(f"Processing finished: {Path(dest).name}")
                 if upload_job and not cancel_event.is_set():
@@ -5365,7 +5962,13 @@ class ArchiveGUI(ctk.CTk):
                     god_dir = EXTRACT_DIR / Path(dest).stem / "GOD_Output"
                     fell_back = conv_mode == "2" and not (god_dir.exists() and any(god_dir.iterdir()))
                     done_text = ("Completed as XEX (GOD conversion failed)" if fell_back
-                                 else "Completed!")
+                                 else "Completed!" + iso_note)
+                    # Just Download (no conversion) with "delete the downloaded files" on:
+                    # the archive goes once it is unpacked; the unpacked files stay.
+                    if (conv_mode == "3" and not upload_job and not cancel_event.is_set()
+                            and delete_after_enabled_for(entry)
+                            and delete_download_after_unpack(Path(dest))):
+                        done_text = "Completed!" + iso_note + " (download deleted, unpacked files kept)"
 
                     def _on_success(d=dl_item, t=done_text):
                         d.update_status(t)
@@ -5446,7 +6049,7 @@ class ArchiveGUI(ctk.CTk):
                 landed_catalog.content_dir)
 
         deleted = False
-        if ok and delete_after_upload_enabled():
+        if ok and delete_after_enabled_for(getattr(dl_item, "entry", None)):
             log_event(f"{where} upload done for {game_dir.name} - deleting the local copy (setting is on).")
             deleted = delete_local_copies(game_dir.name, Path(archive_path))
 
@@ -7291,9 +7894,7 @@ class ArchiveGUI(ctk.CTk):
         ctk.CTkLabel(self.settings_view, text="Download Settings", font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", pady=(25, 5))
         ctk.CTkLabel(
             self.settings_view,
-            text=("Changes save automatically and apply to the next file that starts downloading - "
-                  "no restart needed. If nothing feels better after a change, put it back on the "
-                  "defaults; these are already tuned for archive.org."),
+            text="Changes save automatically. The defaults are already tuned for archive.org.",
             wraplength=600,
             justify="left",
         ).pack(anchor="w", pady=(0, 12))
@@ -7301,8 +7902,7 @@ class ArchiveGUI(ctk.CTk):
         self.delete_after_upload_var = ctk.BooleanVar(value=delete_after_upload_enabled())
         self.delete_after_upload_check = ctk.CTkCheckBox(
             self.settings_view,
-            text=("Delete the downloaded files after they upload to FTP / HDD "
-                  "(the download and its extracted folder)"),
+            text="Delete downloads after they upload to FTP / HDD, or after a Just Download unpacks",
             variable=self.delete_after_upload_var, checkbox_width=18, checkbox_height=18,
             command=self.on_delete_after_upload_toggle,
         )
@@ -7311,8 +7911,7 @@ class ArchiveGUI(ctk.CTk):
         self.verify_downloads_var = ctk.BooleanVar(value=verify_downloads_enabled())
         self.verify_downloads_check = ctk.CTkCheckBox(
             self.settings_view,
-            text=("Check downloads against archive.org's checksum (catches corrupt files; "
-                  "adds a few seconds per game, longer on a hard drive)"),
+            text="Check downloads for corruption (adds a few seconds per game)",
             variable=self.verify_downloads_var, checkbox_width=18, checkbox_height=18,
             command=self.on_verify_downloads_toggle,
         )
@@ -7365,8 +7964,7 @@ class ArchiveGUI(ctk.CTk):
         ctk.CTkLabel(self.settings_view, text="Library Index", font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", pady=(25, 5))
         ctk.CTkLabel(
             self.settings_view,
-            text=("The game list is cached on disk for a week so the app starts instantly. "
-                  "Refresh if archive.org has new files you don't see yet."),
+            text="The game list is saved for a week. Refresh if new games are missing.",
             wraplength=600,
             justify="left",
         ).pack(anchor="w", pady=(0, 10))
@@ -7377,6 +7975,42 @@ class ArchiveGUI(ctk.CTk):
         self.refresh_status_lbl = ctk.CTkLabel(self.settings_view, text=f"{len(self.index.entries)} files in library.", text_color=theme.MUTED)
         self.refresh_status_lbl.pack(anchor="w", pady=(5, 0))
         
+        ctk.CTkLabel(self.settings_view, text="Hidden Palace", font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", pady=(25, 5))
+        ctk.CTkLabel(
+            self.settings_view,
+            text="The prototype list is saved for a week. Refresh if new builds are missing.",
+            wraplength=600,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 10))
+
+        self.show_hp_var = ctk.BooleanVar(value=hp_tab_enabled())
+        self.show_hp_check = ctk.CTkCheckBox(
+            self.settings_view,
+            text="Show the Hidden Palace tab",
+            variable=self.show_hp_var, checkbox_width=18, checkbox_height=18,
+            command=self.on_show_hp_toggle,
+        )
+        self.show_hp_check.pack(anchor="w", pady=(0, 12))
+
+        self.refresh_hp_btn = ctk.CTkButton(self.settings_view, text="Refresh Hidden Palace List",
+                                            command=self.refresh_hp_list_action)
+        self.refresh_hp_btn.pack(anchor="w")
+
+        hp_count, hp_fetched = cached_hp_list_info()
+        self.refresh_hp_lbl = ctk.CTkLabel(
+            self.settings_view, text_color=theme.MUTED,
+            text=(f"{hp_count:,} prototypes in the list." if hp_count
+                  else "The list hasn't been downloaded yet."))
+        self.refresh_hp_lbl.pack(anchor="w", pady=(5, 0))
+
+        self.hp_delete_var = ctk.BooleanVar(value=hp_delete_enabled())
+        ctk.CTkCheckBox(
+            self.settings_view,
+            text="Delete Hidden Palace downloads after they unpack or upload",
+            variable=self.hp_delete_var, checkbox_width=18, checkbox_height=18,
+            command=self.on_hp_delete_toggle,
+        ).pack(anchor="w", pady=(12, 0))
+
         self.update_section_lbl = ctk.CTkLabel(self.settings_view, text="Updates",
                                                font=ctk.CTkFont(size=18, weight="bold"))
         self.update_section_lbl.pack(anchor="w", pady=(25, 5))
@@ -7411,8 +8045,7 @@ class ArchiveGUI(ctk.CTk):
         self.api_keys_header_lbl.pack(anchor="w", pady=(25, 5))
         ctk.CTkLabel(
             self.settings_view,
-            text=("Click Grab API Keys, sign in to archive.org if you are not already, "
-                  "then copy the two keys it shows you into the boxes below"),
+            text="Click Grab API Keys, sign in, then paste both keys below.",
             wraplength=600,
             justify="left",
         ).pack(anchor="w", pady=(0, 10))
@@ -7708,9 +8341,8 @@ class ArchiveGUI(ctk.CTk):
         ctk.CTkLabel(
             self.settings_view, justify="left", anchor="w", text_color=theme.MUTED,
             wraplength=720, font=ctk.CTkFont(size=11),
-            text=("Connect your hard drive via sata or usb and transfer directly to the drive. "
-                  "Xbox 360 (FATX) mode also works with devkit drives, memory units and USB "
-                  "sticks the console has set up as storage."),
+            text=("Copy games straight to a drive plugged in by SATA or USB. Xbox 360 mode also "
+                  "works with devkit drives, memory units and console USB sticks."),
         ).pack(anchor="w", pady=(0, 10))
 
         cfg = self.hdd_config
@@ -8308,13 +8940,56 @@ class ArchiveGUI(ctk.CTk):
         save_settings(data)
         log_event("Check downloads against archive.org's checksum: " + ("ON." if on else "OFF."))
 
+    def _apply_hp_tab_visibility(self) -> None:
+        """Show or hide the Hidden Palace sidebar button (Settings tick)."""
+        try:
+            if hp_tab_enabled():
+                self.sidebar_btn_hiddenpalace.grid()
+            else:
+                self.sidebar_btn_hiddenpalace.grid_remove()
+        except Exception:
+            pass
+
+    def on_show_hp_toggle(self):
+        on = bool(self.show_hp_var.get())
+        set_hp_tab_enabled(on)
+        self._apply_hp_tab_visibility()
+        log_event("Hidden Palace tab: " + ("shown." if on else "hidden."))
+        if not on and getattr(self, "current_tab", "") == "hiddenpalace":
+            self.select_tab("library")
+
+    def on_hp_delete_toggle(self):
+        on = bool(self.hp_delete_var.get())
+        set_hp_delete_enabled(on)
+        log_event("Hidden Palace delete after download: " + (
+            "ON - a prototype's download is deleted once it is unpacked (Just Download) or "
+            "uploaded to FTP / HDD." if on else "OFF."))
+
+    def refresh_hp_list_action(self):
+        self.refresh_hp_btn.configure(state="disabled")
+        self.refresh_hp_lbl.configure(text="Refreshing the Hidden Palace list...", text_color=theme.MUTED)
+
+        def done(error, count):
+            try:
+                self.refresh_hp_btn.configure(state="normal")
+                if error is not None:
+                    self.refresh_hp_lbl.configure(text=f"Refresh failed: {error}", text_color=theme.ERROR)
+                else:
+                    self.refresh_hp_lbl.configure(text=f"{count:,} prototypes in the list.",
+                                                  text_color=theme.SUCCESS)
+            except Exception:
+                pass
+
+        self.hp_tab.load(force=True, done=done, strict=True)
+
     def on_delete_after_upload_toggle(self):
         on = bool(self.delete_after_upload_var.get())
         data = load_settings()
         data[DELETE_AFTER_UPLOAD_KEY] = on
         save_settings(data)
         log_event("Delete after upload: " + (
-            "ON - games are deleted from this PC once they upload successfully." if on else "OFF."))
+            "ON - games are deleted from this PC once they upload successfully, and a Just "
+            "Download's archive is deleted once it is unpacked." if on else "OFF."))
 
     def _on_setting_slider(self, spec: DownloadSetting, raw_value):
         value = normalize_setting(spec, raw_value)
@@ -9258,7 +9933,7 @@ class DownloadItemFrame(ctk.CTkFrame):
                                                   entry=self.entry, rename_to=rename_to)
 
             deleted = False
-            if ok and delete_after_upload_enabled():
+            if ok and delete_after_enabled_for(self.entry):
                 log_event(f"{where} upload done for {base_stem} - deleting the local copy (setting is on).")
                 deleted = delete_local_copies(base_stem, DOWNLOAD_DIR / self.raw_filename)
 
