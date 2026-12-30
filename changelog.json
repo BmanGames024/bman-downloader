@@ -1,4 +1,12 @@
 {
+  "2.09": [
+    "FTP uploads go to the console one at a time - a second upload waits for the first instead of both failing with 'Too many connections'",
+    "FTP uploads keep trying to reconnect for up to 2 minutes when the console drops the connection, instead of failing straight away",
+    "Hard drive uploads wait up to 2 minutes for a USB drive that disconnects mid-copy, then carry on",
+    "USB flash drives are copied to one file at a time, which stops cheap sticks dropping out",
+    "Clearer messages when an upload waits for another one or the console / drive stops answering",
+    "Old backup copies of games on archive.org no longer show up in search"
+  ],
   "2.08": [
     "Fixed some install discs, multi-disc games and DLC discs not being recognised (Call of Duty Advanced Warfare, Kinect Rush, Mafia 2 Directors Cut)"
   ],

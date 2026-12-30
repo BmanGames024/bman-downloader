@@ -66,7 +66,8 @@ from bman_settings import (  # noqa: F401  - settings for the coder, see bman_se
     DEFAULT_MIN_SEGMENT_MB, DEFAULT_SEGMENT_MIN_FILE_MB, DEFAULT_MAX_RETRIES,
     DEFAULT_RETRY_BACKOFF, DEFAULT_FTP_PORT, DEFAULT_FTP_USER, DEFAULT_FTP_PASS,
     DEFAULT_FTP_TIMEOUT, DEFAULT_FTP_PARALLEL, MAX_FTP_PARALLEL, FTP_BLOCK_SIZE,
-    FTP_UPLOAD_ATTEMPTS, FTP_RETRY_PAUSE,
+    FTP_UPLOAD_ATTEMPTS, FTP_RETRY_PAUSE, FTP_RECONNECT_WINDOW,
+    HDD_RECONNECT_WINDOW, HDD_UPLOAD_ATTEMPTS, USB_STICK_ONE_AT_A_TIME,
     FTP_SOCKET_BUFFER, FTP_PASSIVE_CONNECT_TIMEOUT, FTP_FALLBACK_DRIVE,
     FORCE_TITLE_ID_TO_CONTENT, FORCED_CONTENT_SUBPATH, CONTENT_SCAN_DEPTH, DEFAULT_HDD_PARALLEL,
     FORCE_INSTALL_DISC_EXTRACT, INSTALL_DISC_FILES, FORCE_DLC_DISC_EXTRACT, DLC_DISC_FILES,
@@ -291,8 +292,14 @@ def _prepare_core_dir() -> None:
 _prepare_core_dir()
 
 
+# archive.org keeps the old copy of a replaced file as "history/files/<name>.~1~".
+# Those are earlier uploads, not games, and they wouldn't unpack under that name.
+_ARCHIVE_HISTORY_RE = re.compile(r"(?:^|/)history/|\.~\d+~$", re.IGNORECASE)
+
+
 def is_excluded_file(name: str) -> bool:
-    return name.lower().endswith(EXCLUDED_EXTENSIONS)
+    lowered = (name or "").replace("\\", "/").lower()
+    return lowered.endswith(EXCLUDED_EXTENSIONS) or bool(_ARCHIVE_HISTORY_RE.search(lowered))
 
 
 # NAME_FIXES (bman_settings.py) as one regex: whole words only, any case, longest first.
@@ -3396,10 +3403,77 @@ def ftp_collect_files(root: Path, include_roots: list[Path] | None = None) -> li
             continue
     return sorted(files)
 
+# One upload to the console at a time. Two at once open twice the connections, and the
+# console's FTP server turns the extras away ("421 Too many connections") - which then
+# sank both uploads. A second upload now waits for the first to finish.
+_FTP_UPLOAD_LOCK = threading.Lock()
+
+
+def _ftp_error_is_permanent(exc) -> bool:
+    """Errors that waiting won't fix: a wrong user name / password, or no host set."""
+    if isinstance(exc, ArchiveError):
+        return True
+    if isinstance(exc, ftplib.error_perm):
+        return str(exc).strip().startswith("530")
+    return False
+
+
+def ftp_connect_patiently(cfg: FtpConfig, should_stop=None, on_wait=None,
+                          window: float | None = None) -> ftplib.FTP:
+    """ftp_connect, but keeps trying for `window` seconds (FTP_RECONNECT_WINDOW) while the
+    console is briefly unreachable - a Wi-Fi blip, or its FTP server restarting - or says
+    it has too many connections. on_wait(tries, error, pause) is told before each pause."""
+    window = FTP_RECONNECT_WINDOW if window is None else window
+    deadline = time.monotonic() + max(0.0, window)
+    pause, tries = 3.0, 0
+    while True:
+        tries += 1
+        try:
+            return ftp_connect(cfg)
+        except Exception as exc:
+            if _ftp_error_is_permanent(exc) or time.monotonic() + pause > deadline:
+                raise
+            if on_wait is not None:
+                try:
+                    on_wait(tries, exc, pause)
+                except Exception:
+                    pass
+            until = time.monotonic() + pause
+            while time.monotonic() < until:
+                if should_stop is not None and should_stop():
+                    raise FtpTransferCancelled()
+                time.sleep(0.25)
+            pause = min(pause * 2, 15.0)
+
+
 def ftp_upload_tree(cfg: FtpConfig, local_root: Path, remote_root: str,
                     progress_callback=None, cancel_event=None,
                     max_parallel: int | None = None,
                     include_roots: list[Path] | None = None) -> tuple[bool, str]:
+    if not _FTP_UPLOAD_LOCK.acquire(timeout=1.0):
+        log_event(f"FTP: another upload to the console is running - {local_root.name} "
+                  f"waits for it to finish.")
+        if progress_callback:
+            try:
+                progress_callback(0, "Waiting for the other FTP upload to finish...",
+                                  "Only one upload goes to the console at a time.")
+            except Exception:
+                pass
+        while not _FTP_UPLOAD_LOCK.acquire(timeout=0.5):
+            if cancel_event is not None and cancel_event.is_set():
+                return False, "Upload cancelled."
+    try:
+        return _ftp_upload_tree(cfg, local_root, remote_root, progress_callback=progress_callback,
+                                cancel_event=cancel_event, max_parallel=max_parallel,
+                                include_roots=include_roots)
+    finally:
+        _FTP_UPLOAD_LOCK.release()
+
+
+def _ftp_upload_tree(cfg: FtpConfig, local_root: Path, remote_root: str,
+                     progress_callback=None, cancel_event=None,
+                     max_parallel: int | None = None,
+                     include_roots: list[Path] | None = None) -> tuple[bool, str]:
     if not local_root.exists():
         return False, f"Nothing to upload - {local_root.name} is missing."
 
@@ -3433,8 +3507,17 @@ def ftp_upload_tree(cfg: FtpConfig, local_root: Path, remote_root: str,
 
     emit(0, "Connecting to FTP...", f"{cfg.host}:{cfg.port} ({ftp_mode_name(cfg)})")
 
+    def waiting_to_connect(tries, exc, pause):
+        reason = str(exc).strip() or type(exc).__name__
+        log_event(f"  FTP: can't reach the console yet ({reason}) - trying again in {pause:.0f}s.")
+        emit(0, "Waiting for the console's FTP...", f"Try {tries} failed: {reason}")
+
     try:
-        first_ftp = ftp_connect(cfg)
+        first_ftp = ftp_connect_patiently(
+            cfg, should_stop=lambda: cancel_event is not None and cancel_event.is_set(),
+            on_wait=waiting_to_connect)
+    except FtpTransferCancelled:
+        return False, "Upload cancelled."
     except Exception as exc:
         return False, f"FTP connect failed: {exc}"
 
@@ -3447,7 +3530,7 @@ def ftp_upload_tree(cfg: FtpConfig, local_root: Path, remote_root: str,
     stop = threading.Event()
     started = time.time()
     shared = {"sent": 0, "uploaded": 0, "last_emit": 0.0, "error": None, "connected": 0,
-              "samples": collections.deque()}
+              "samples": collections.deque(), "active": 0}
 
     def should_stop() -> bool:
         return stop.is_set() or (cancel_event is not None and cancel_event.is_set())
@@ -3460,6 +3543,8 @@ def ftp_upload_tree(cfg: FtpConfig, local_root: Path, remote_root: str,
 
     def worker(ftp, worker_id: int):
         current_remote_dir = None
+        with lock:
+            shared["active"] += 1
         try:
             while not should_stop():
                 try:
@@ -3562,12 +3647,44 @@ def ftp_upload_tree(cfg: FtpConfig, local_root: Path, remote_root: str,
                                 return
                             time.sleep(0.25)
                         current_remote_dir = None
+
+                        def waiting_to_reconnect(tries, exc2, pause2, rel=relative):
+                            why = str(exc2).strip() or type(exc2).__name__
+                            log_event(f"  FTP: connection {worker_id} can't get back in yet ({why}) "
+                                      f"- trying again in {pause2:.0f}s.")
+                            with lock:
+                                sent_now = shared["sent"]
+                            emit(min(99, int(sent_now / total_bytes * 100)),
+                                 "The console dropped the connection - reconnecting...",
+                                 f"Try {tries}: {why}")
+
                         try:
-                            ftp = ftp_connect(cfg)
+                            ftp = ftp_connect_patiently(cfg, should_stop=should_stop,
+                                                        on_wait=waiting_to_reconnect)
+                        except FtpTransferCancelled:
+                            return
                         except Exception as reconnect_exc:
-                            record_error(f"FTP reconnect failed: {reconnect_exc}")
+                            why = str(reconnect_exc).strip() or type(reconnect_exc).__name__
+                            with lock:
+                                others = shared["active"] - 1
+                            if others > 0 and not _ftp_error_is_permanent(reconnect_exc):
+                                # The other connections carry on; this file goes back in line.
+                                work_queue.put((index, local_file))
+                                log_event(f"  FTP: connection {worker_id} couldn't get back in ({why}) "
+                                          f"- carrying on with {others} connection(s).")
+                                ftp = None
+                                return
+                            record_error(f"The console stopped answering for over "
+                                         f"{FTP_RECONNECT_WINDOW}s ({why}). Check the console is on "
+                                         f"and connected (a network cable is steadier than Wi-Fi), "
+                                         f"then upload again.")
+                            ftp = None
                             return
         finally:
+            with lock:
+                shared["active"] -= 1
+            if ftp is None:
+                return
             try:
                 ftp.quit()
             except Exception:
@@ -3599,6 +3716,18 @@ def ftp_upload_tree(cfg: FtpConfig, local_root: Path, remote_root: str,
 
     for thread in threads:
         thread.join()
+
+    # A connection that couldn't get back in hands its file back; if everyone else had
+    # already finished by then, pick up what's left with one more connection.
+    while not work_queue.empty() and not should_stop():
+        try:
+            again = ftp_connect_patiently(cfg, should_stop=should_stop, on_wait=waiting_to_connect)
+        except FtpTransferCancelled:
+            break
+        except Exception as exc:
+            record_error(f"FTP reconnect failed: {exc}")
+            break
+        worker(again, 1)
 
     if cancel_event is not None and cancel_event.is_set():
         return False, "Upload cancelled."
@@ -4661,6 +4790,48 @@ def _hdd_writing():
         return contextlib.nullcontext()
 
 
+def _is_usb_stick(path: str) -> bool:
+    """True for a USB flash drive (Windows calls those "removable"; USB hard drives and
+    internal drives are "fixed")."""
+    if sys.platform != "win32" or not path:
+        return False
+    try:
+        import ctypes
+        root = os.path.splitdrive(os.path.abspath(path))[0]
+        if not root:
+            return False
+        return ctypes.windll.kernel32.GetDriveTypeW(root + "\\") == 2      # DRIVE_REMOVABLE
+    except Exception:
+        return False
+
+
+def _normal_drive_present(cfg: HddConfig) -> bool:
+    try:
+        return os.path.isdir(cfg.volume_path)
+    except Exception:
+        return False
+
+
+@contextlib.contextmanager
+def _hdd_lock_waiting(emit, cancelled):
+    """HDD_LOCK, saying so when another upload to the drive has it. Yields False if the
+    upload was cancelled while it waited."""
+    got = HDD_LOCK.acquire(timeout=1.0)
+    if not got:
+        log_event("HDD: another upload to the drive is running - this one waits for it to finish.")
+        emit(0, "Waiting for the other upload to this drive to finish...",
+             "Only one upload goes to the drive at a time.")
+        while not got:
+            if cancelled():
+                break
+            got = HDD_LOCK.acquire(timeout=0.5)
+    try:
+        yield got
+    finally:
+        if got:
+            HDD_LOCK.release()
+
+
 def hdd_upload_tree(cfg: HddConfig, local_root: Path, remote_root: str,
                     progress_callback=None, cancel_event=None,
                     include_roots: list[Path] | None = None) -> tuple[bool, str]:
@@ -4711,7 +4882,10 @@ def _hdd_upload_tree(cfg: HddConfig, local_root: Path, remote_root: str,
     def cancelled() -> bool:
         return cancel_event is not None and cancel_event.is_set()
 
-    with HDD_LOCK:
+    with _hdd_lock_waiting(emit, cancelled) as got_drive:
+        if not got_drive:
+            return False, "Upload cancelled."
+        emit(0, "Opening the hard drive...", cfg.label)
         dev = None
         try:
             dev, vol = hdd_open_volume(cfg, writable=True)
@@ -4747,8 +4921,49 @@ def _hdd_upload_tree(cfg: HddConfig, local_root: Path, remote_root: str,
             # (ordinary drives, and FATX volumes from a fatx360 that locks its tables).
             if getattr(vol, "thread_safe", False):
                 workers = cfg.worker_count()
+            if (workers > 1 and USB_STICK_ONE_AT_A_TIME and cfg.mode == HDD_MODE_NORMAL
+                    and _is_usb_stick(cfg.volume_path)):
+                log_event(f"HDD: {cfg.label} is a USB flash drive - copying one file at a time "
+                          f"(several at once can make sticks drop out).")
+                workers = 1
             workers = max(1, min(workers, len(files)))
             suffix = f" | {workers} at once" if workers > 1 else ""
+
+            def _wait_for_normal_drive(relative, why) -> bool:
+                """After a failed write: if the drive has gone, wait for it to come back
+                (HDD_RECONNECT_WINDOW seconds). True to try the file again."""
+                if _normal_drive_present(cfg):
+                    # Still there - a passing error. One short pause, then try again.
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline:
+                        if should_stop():
+                            return False
+                        time.sleep(0.25)
+                    return True
+                log_event(f"  HDD: {cfg.label} disconnected during the copy ({why}) - waiting up to "
+                          f"{HDD_RECONNECT_WINDOW}s for it to come back.")
+                deadline = time.monotonic() + HDD_RECONNECT_WINDOW
+                while time.monotonic() < deadline:
+                    if should_stop():
+                        return False
+                    with lock:
+                        moved = shared["sent"]
+                    left = int(deadline - time.monotonic())
+                    emit(int(min(99, moved / total_bytes * 100)),
+                         "The drive disconnected - waiting for it to come back...",
+                         f"Plug it back in if it came out ({left}s left)")
+                    if _normal_drive_present(cfg):
+                        time.sleep(2)              # let Windows finish mounting it
+                        log_event(f"  HDD: {cfg.label} is back - carrying on.")
+                        return True
+                    time.sleep(1)
+                with lock:
+                    if shared["error"] is None:
+                        shared["error"] = (f"The drive disconnected during the copy and didn't come "
+                                           f"back within {HDD_RECONNECT_WINDOW}s. Check the USB "
+                                           f"connection (a port on the back of the PC, no hub), then "
+                                           f"upload again.")
+                return False
 
             made_dirs: set[str] = set()
             work_queue: "queue.Queue" = queue.Queue()
@@ -4803,8 +5018,27 @@ def _hdd_upload_tree(cfg: HddConfig, local_root: Path, remote_root: str,
                              f"Copying to HDD ({index}/{len(files)})",
                              f"HDD {index}/{len(files)}: {relative.as_posix()} ({format_size(file_size)})")
 
-                        vol.write_file(target_dir, remote_parts[-1], local_file,
-                                       progress=on_progress, cancel=should_stop, overwrite=True)
+                        for attempt in range(max(1, HDD_UPLOAD_ATTEMPTS)):
+                            try:
+                                vol.write_file(target_dir, remote_parts[-1], local_file,
+                                               progress=on_progress, cancel=should_stop, overwrite=True)
+                                break
+                            except Exception as write_exc:
+                                why = str(write_exc) or write_exc.__class__.__name__
+                                if (why == "cancelled" or should_stop() or cfg.mode != HDD_MODE_NORMAL
+                                        or attempt == max(1, HDD_UPLOAD_ATTEMPTS) - 1):
+                                    raise
+                                with lock:
+                                    shared["sent"] -= file_done
+                                file_done = 0
+                                if not _wait_for_normal_drive(relative, why):
+                                    raise
+                                log_event(f"  HDD retry {attempt + 1}/{HDD_UPLOAD_ATTEMPTS - 1} on "
+                                          f"{relative.as_posix()} - {why}")
+                                with dir_lock:
+                                    made_dirs.discard(target_dir)
+                                    vol.ensure_dir(target_dir)
+                                    made_dirs.add(target_dir)
 
                         with lock:
                             shared["sent"] += file_size - file_done
@@ -4827,6 +5061,10 @@ def _hdd_upload_tree(cfg: HddConfig, local_root: Path, remote_root: str,
                 thread.join()
 
             if shared["error"]:
+                if cfg.mode == HDD_MODE_NORMAL and not _normal_drive_present(cfg) \
+                        and "disconnected" not in shared["error"]:
+                    shared["error"] = (f"the drive disconnected during the copy ({shared['error']}). "
+                                       f"Check the USB connection, then upload again.")
                 log_event(f"HDD copy failed after {shared['copied']} file(s): {shared['error']}")
                 return False, f"HDD copy failed: {shared['error']}"
             if cancelled() or shared["copied"] < len(files):

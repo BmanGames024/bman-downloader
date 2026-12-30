@@ -211,8 +211,14 @@ def resolve_post_mode(mode: str | None, console: str | None) -> str:
 EXCLUDED_EXTENSIONS = (".xml", ".sqlite", ".torrent", ".jpg", ".jpeg", ".png", ".gif",
                        ".txt", ".nfo", ".json", ".md5", ".sha1", ".sfv", ".dat", ".htm", ".html")
 
+# archive.org keeps the old copy of a replaced file as "history/files/<name>.~1~".
+# Those are earlier uploads, not games, and they wouldn't unpack under that name.
+_ARCHIVE_HISTORY_RE = re.compile(r"(?:^|/)history/|\.~\d+~$", re.IGNORECASE)
+
+
 def is_excluded_file(name: str) -> bool:
-    return name.lower().endswith(EXCLUDED_EXTENSIONS)
+    lowered = (name or "").replace("\\", "/").lower()
+    return lowered.endswith(EXCLUDED_EXTENSIONS) or bool(_ARCHIVE_HISTORY_RE.search(lowered))
 
 # --- Consoles and sources -----------------------------------------------------
 # Every system in Vimm's Vault except the Xbox family. "disc" systems usually come

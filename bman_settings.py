@@ -16,7 +16,7 @@ The Retro Downloader has its own settings in retro\\bman_core.py.
 # ============================================================================
 # Raise APP_VERSION for every release and set the same number in version.json on GitHub.
 
-APP_VERSION = "2.08"
+APP_VERSION = "2.09"
 
 # What changed in each version (the "What's New" popup) lives in changelog.json, not here.
 # Edit changelog.json in the repo on GitHub: the app downloads it the first time it opens
@@ -342,6 +342,10 @@ FTP_BLOCK_SIZE = 1024 * 1024
 FTP_UPLOAD_ATTEMPTS = 4
 FTP_RETRY_PAUSE = 3
 
+# when the console drops the connection (Wi-Fi blip, its FTP server restarting), how
+# many seconds to keep trying to get back in before the upload gives up
+FTP_RECONNECT_WINDOW = 120
+
 FTP_SOCKET_BUFFER = 4 * 1024 * 1024
 
 FTP_PASSIVE_CONNECT_TIMEOUT = 5
@@ -593,6 +597,15 @@ DEFAULT_HDD_PARALLEL = 4
 MAX_HDD_PARALLEL = 6
 
 HDD_BLOCK_SIZE = 1024 * 1024
+
+# normal drives: when the drive disconnects mid-copy (a USB stick dropping out),
+# how many seconds to wait for it to come back, and how many tries each file gets
+HDD_RECONNECT_WINDOW = 120
+HDD_UPLOAD_ATTEMPTS = 3
+
+# USB flash drives get one file at a time - several at once is what makes cheap
+# sticks drop out. USB hard drives and internal drives aren't affected.
+USB_STICK_ONE_AT_A_TIME = True
 
 # how often the app checks whether the drive is plugged in
 HDD_POLL_MS = 20000
