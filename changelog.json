@@ -1,7 +1,6 @@
 {
   "2.10": [
     "New installs upload to a Games folder by default - /Hdd1/Games over FTP and /Games on a hard drive (a folder you already picked is kept)",
-    "Added a Games shortcut to the hard drive folder picker",
     "The hard drive folder picker opens the nearest folder that exists instead of showing an error"
   ],
   "2.09": [

@@ -630,14 +630,12 @@ DEFAULT_HDD_FOLDER = "/Games"
 # quick picks in the HDD folder browser (FATX drive)
 HDD_COMMON_PATHS = (
     ("Root", "/"),
-    ("Games", "/Games"),
     ("Content/0's", "/Content/0000000000000000")
 )
 
 # quick picks in the HDD folder browser (normal drive)
 HDD_COMMON_PATHS_NORMAL = (
     ("Root", "/"),
-    ("Games", "/Games"),
     ("Content/0's", "/Content/0000000000000000")
 )
 
