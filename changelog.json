@@ -1,4 +1,9 @@
 {
+  "2.10": [
+    "New installs upload to a Games folder by default - /Hdd1/Games over FTP and /Games on a hard drive (a folder you already picked is kept)",
+    "Added a Games shortcut to the hard drive folder picker",
+    "The hard drive folder picker opens the nearest folder that exists instead of showing an error"
+  ],
   "2.09": [
     "FTP uploads go to the console one at a time - a second upload waits for the first instead of both failing with 'Too many connections'",
     "FTP uploads keep trying to reconnect for up to 2 minutes when the console drops the connection, instead of failing straight away",

@@ -68,7 +68,8 @@ from bman_settings import (  # noqa: F401  - settings for the coder, see bman_se
     DEFAULT_FTP_TIMEOUT, DEFAULT_FTP_PARALLEL, MAX_FTP_PARALLEL, FTP_BLOCK_SIZE,
     FTP_UPLOAD_ATTEMPTS, FTP_RETRY_PAUSE, FTP_RECONNECT_WINDOW,
     HDD_RECONNECT_WINDOW, HDD_UPLOAD_ATTEMPTS, USB_STICK_ONE_AT_A_TIME,
-    FTP_SOCKET_BUFFER, FTP_PASSIVE_CONNECT_TIMEOUT, FTP_FALLBACK_DRIVE,
+    FTP_SOCKET_BUFFER, FTP_PASSIVE_CONNECT_TIMEOUT, FTP_FALLBACK_DRIVE, DEFAULT_FTP_FOLDER,
+    DEFAULT_HDD_FOLDER,
     FORCE_TITLE_ID_TO_CONTENT, FORCED_CONTENT_SUBPATH, CONTENT_SCAN_DEPTH, DEFAULT_HDD_PARALLEL,
     FORCE_INSTALL_DISC_EXTRACT, INSTALL_DISC_FILES, FORCE_DLC_DISC_EXTRACT, DLC_DISC_FILES,
     FORCE_MULTI_DISC_GOD, MULTI_DISC_GOD_FILES,
@@ -2938,7 +2939,7 @@ class FtpConfig:
     user: str = DEFAULT_FTP_USER
     password: str = DEFAULT_FTP_PASS
     timeout: int = DEFAULT_FTP_TIMEOUT
-    default_path: str = "/"
+    default_path: str = DEFAULT_FTP_FOLDER
     max_parallel: int = DEFAULT_FTP_PARALLEL
 
     def is_configured(self) -> bool:
@@ -2965,7 +2966,7 @@ def load_ftp_config() -> FtpConfig:
         user=str(raw.get("user", DEFAULT_FTP_USER) or ""),
         password=str(raw.get("password", DEFAULT_FTP_PASS) or ""),
         timeout=_int(raw.get("timeout"), DEFAULT_FTP_TIMEOUT),
-        default_path=str(raw.get("default_path", "/") or "/"),
+        default_path=str(raw.get("default_path") or DEFAULT_FTP_FOLDER),
         max_parallel=max(1, min(MAX_FTP_PARALLEL, _int(raw.get("max_parallel"), DEFAULT_FTP_PARALLEL))),
     )
 
@@ -4414,7 +4415,7 @@ class HddConfig:
     partition_offset: int = -1
     partition_name: str = ""
     partition_size: int = 0
-    default_path: str = "/Content/0000000000000000"
+    default_path: str = DEFAULT_HDD_FOLDER
     mode: str = HDD_MODE_FATX
     volume_path: str = ""
     max_parallel: int = DEFAULT_HDD_PARALLEL
@@ -4460,7 +4461,7 @@ def load_hdd_config() -> HddConfig:
         partition_offset=_int(raw.get("partition_offset"), -1),
         partition_name=str(raw.get("partition_name", "") or ""),
         partition_size=_int(raw.get("partition_size"), 0),
-        default_path=hdd_normalize_path(raw.get("default_path") or "/"),
+        default_path=hdd_normalize_path(raw.get("default_path") or DEFAULT_HDD_FOLDER),
         mode=mode,
         volume_path=str(raw.get("volume_path", "") or "").strip(),
         max_parallel=max(1, min(MAX_HDD_PARALLEL,

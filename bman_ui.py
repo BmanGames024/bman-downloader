@@ -582,7 +582,22 @@ class HddBrowserDialog(ctk.CTkToplevel):
         try:
             with self._drive_lock():
                 dev, vol = hdd_open_volume(self.cfg, writable=False)
-                entries = vol.listdir(target)
+                try:
+                    entries = vol.listdir(target)
+                except Exception:
+                    # Not there yet (a new drive has no Games folder): open the nearest
+                    # folder above it that exists, like the FTP browser does.
+                    entries, probe = None, target
+                    while probe not in ("", "/"):
+                        probe = hdd_parent(probe)
+                        try:
+                            entries = vol.listdir(probe)
+                            target = probe
+                            break
+                        except Exception:
+                            continue
+                    if entries is None:
+                        raise
                 names = [e.name for e in entries if e.is_dir]
                 files = sum(1 for e in entries if not e.is_dir)
         except Exception as exc:

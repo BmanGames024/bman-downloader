@@ -16,7 +16,7 @@ The Retro Downloader has its own settings in retro\\bman_core.py.
 # ============================================================================
 # Raise APP_VERSION for every release and set the same number in version.json on GitHub.
 
-APP_VERSION = "2.09"
+APP_VERSION = "2.10"
 
 # What changed in each version (the "What's New" popup) lives in changelog.json, not here.
 # Edit changelog.json in the repo on GitHub: the app downloads it the first time it opens
@@ -353,6 +353,11 @@ FTP_PASSIVE_CONNECT_TIMEOUT = 5
 # drive used when the console's drive can't be worked out
 FTP_FALLBACK_DRIVE = "Hdd1"
 
+# where uploads go until someone picks their own folder (new installs only - a folder
+# someone already saved is kept). GOD games, DLC and other title ID content still go
+# to Content/0000000000000000 by themselves.
+DEFAULT_FTP_FOLDER = "/Hdd1/Games"
+
 
 # ============================================================================
 # WHERE UPLOADS GO (FTP and HDD)
@@ -619,15 +624,20 @@ HDD_RENAME_AT = 40
 # name limit on a normal (non-FATX) drive
 NORMAL_MAX_NAME = 255
 
+# where hard drive uploads go until someone picks their own folder (new installs only)
+DEFAULT_HDD_FOLDER = "/Games"
+
 # quick picks in the HDD folder browser (FATX drive)
 HDD_COMMON_PATHS = (
     ("Root", "/"),
+    ("Games", "/Games"),
     ("Content/0's", "/Content/0000000000000000")
 )
 
 # quick picks in the HDD folder browser (normal drive)
 HDD_COMMON_PATHS_NORMAL = (
     ("Root", "/"),
+    ("Games", "/Games"),
     ("Content/0's", "/Content/0000000000000000")
 )
 
